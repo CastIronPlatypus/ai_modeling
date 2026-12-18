@@ -293,7 +293,7 @@ async function generateAiReply(
     else if (applied.updatedIds[0] && applied.scene.some((o) => o.id === applied.updatedIds[0])) selectedId = applied.updatedIds[0];
     else if (currentSelectedId && applied.scene.some((o) => o.id === currentSelectedId)) selectedId = currentSelectedId;
 
-    const finished = output.done || ops.length === 0 || stepIndex === MAX_STEPS - 1;
+    const finished = output.done || applied.changes.length === 0 || stepIndex === MAX_STEPS - 1;
     const suggestions = finished ? output.suggestions.map((s) => cleanLine(s, 60)).filter(Boolean).slice(0, 3) : [];
     const step: ChatResponse = {
       reply: cleanLine(output.reply, 500) || (finished ? 'Done.' : 'Working on the next step…'),

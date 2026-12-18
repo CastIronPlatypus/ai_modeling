@@ -17,15 +17,15 @@ const DraftSchema = z.object({
   emissive: z.number().min(0).max(1),
 });
 
-const OperationSchema = z.object({
-  type: z.enum(['clear', 'add', 'update', 'delete']),
+const OperationSchema = z.discriminatedUnion('type', [
+  z.object({ type: z.literal('clear') }),
   /** Full object for "add". */
-  object: DraftSchema.optional(),
-  /** Target id for "update" and "delete". */
-  id: z.string().optional(),
-  /** Only the changed fields for "update". */
-  patch: DraftSchema.partial().optional(),
-});
+  z.object({ type: z.literal('add'), object: DraftSchema }),
+  /** Target id and only the changed fields for "update". */
+  z.object({ type: z.literal('update'), id: z.string(), patch: DraftSchema.partial() }),
+  /** Target id for "delete". */
+  z.object({ type: z.literal('delete'), id: z.string() }),
+]);
 
 export const AiResultSchema = z.object({
   reply: z.string(),
