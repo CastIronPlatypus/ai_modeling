@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   Box,
-  Check,
   ChevronDown,
   Download,
   Layers,
   LoaderCircle,
+  LogOut,
   Monitor,
   Moon,
   PanelLeft,
@@ -15,8 +15,8 @@ import {
   Sun,
   Undo2,
 } from 'lucide-react';
-import type { Account } from '../lib/accounts';
-import { initials } from '../lib/accounts';
+import type { PublicUser } from '../lib/accounts';
+import { avatarColor, initials } from '../lib/accounts';
 import type { ThemePref } from '../lib/theme';
 import { nextThemePref, themeLabel } from '../lib/theme';
 import { ThemePicker } from './AccountModal';
@@ -24,6 +24,7 @@ import { ThemePicker } from './AccountModal';
 interface TopBarProps {
   view: 'studio' | 'gallery';
   onBrandClick: () => void;
+  user: PublicUser;
   projectName: string;
   onProjectNameChange: (name: string) => void;
   canUndo: boolean;
@@ -36,10 +37,8 @@ interface TopBarProps {
   busy: boolean;
   onToggleScene: () => void;
   onToggleChat: () => void;
-  accounts: Account[];
-  activeAccount: Account;
-  onSwitchAccount: (id: string) => void;
   onOpenAccountSettings: () => void;
+  onLogout: () => void;
   themePref: ThemePref;
   onThemeChange: (pref: ThemePref) => void;
 }
@@ -47,6 +46,7 @@ interface TopBarProps {
 export function TopBar({
   view,
   onBrandClick,
+  user,
   projectName,
   onProjectNameChange,
   canUndo,
@@ -59,10 +59,8 @@ export function TopBar({
   busy,
   onToggleScene,
   onToggleChat,
-  accounts,
-  activeAccount,
-  onSwitchAccount,
   onOpenAccountSettings,
+  onLogout,
   themePref,
   onThemeChange,
 }: TopBarProps) {
@@ -159,46 +157,20 @@ export function TopBar({
             onClick={() => setOpenMenu((menu) => (menu === 'account' ? null : 'account'))}
             aria-haspopup="menu"
             aria-expanded={openMenu === 'account'}
-            title={`Account: ${activeAccount.name}`}
+            title={`Account: ${user.username}`}
           >
-            <span className="avatar" style={{ backgroundColor: activeAccount.color }} aria-hidden="true">{initials(activeAccount.name)}</span>
-            <span className="account-btn-name">{activeAccount.name}</span>
+            <span className="avatar" style={{ backgroundColor: avatarColor(user.username) }} aria-hidden="true">{initials(user.username)}</span>
+            <span className="account-btn-name">{user.username}</span>
             <ChevronDown size={14} className={`account-chevron ${openMenu === 'account' ? 'chevron-open' : ''}`} />
           </button>
           {openMenu === 'account' && (
-            <div className="account-menu" role="menu" aria-label="Accounts and settings">
+            <div className="account-menu" role="menu" aria-label="Account and settings">
               <div className="account-menu-head">
-                <strong>{activeAccount.name}</strong>
-                <small>{activeAccount.email || 'Local account'}</small>
+                <strong>{user.username}</strong>
+                <small>Signed in</small>
               </div>
 
-              <p className="menu-label">Accounts</p>
-              {accounts.map((account) => {
-                const isActive = account.id === activeAccount.id;
-                return (
-                  <button
-                    key={account.id}
-                    type="button"
-                    role="menuitemradio"
-                    aria-checked={isActive}
-                    className={`account-menu-item ${isActive ? 'is-active' : ''}`}
-                    disabled={busy && !isActive}
-                    onClick={() => {
-                      setOpenMenu(null);
-                      if (!isActive) onSwitchAccount(account.id);
-                    }}
-                  >
-                    <span className="avatar avatar-sm" style={{ backgroundColor: account.color }} aria-hidden="true">{initials(account.name)}</span>
-                    <span className="account-menu-item-text">
-                      <strong>{account.name}</strong>
-                      <small>{account.email || 'Local account'}</small>
-                    </span>
-                    {isActive && <Check size={14} />}
-                  </button>
-                );
-              })}
-
-              <p className="menu-label menu-theme-label">Theme</p>
+              <p className="menu-label">Theme</p>
               <ThemePicker value={themePref} onChange={onThemeChange} disabled={busy} />
 
               <div className="account-menu-divider" />
@@ -214,7 +186,23 @@ export function TopBar({
                 <span className="export-item-icon"><Settings size={15} /></span>
                 <span>
                   <strong>Account settings</strong>
-                  <small>Profile, AI provider, new account</small>
+                  <small>AI keys, theme, sign out</small>
+                </span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                className="export-item"
+                disabled={busy}
+                onClick={() => {
+                  setOpenMenu(null);
+                  onLogout();
+                }}
+              >
+                <span className="export-item-icon"><LogOut size={15} /></span>
+                <span>
+                  <strong>Sign out</strong>
+                  <small>Return to the welcome page</small>
                 </span>
               </button>
             </div>

@@ -18,14 +18,30 @@ bun run start      # http://127.0.0.1:3000 (set PORT to change it)
 
 Type check: `bun run typecheck`.
 
+## Accounts
+
+- **Landing page:** visitors see a landing page with an overview of the app and a form to create an account or sign in.
+- **Create account:** pick a username (3-24 letters, numbers, `_` or `-`) and a password (at least 8 characters). No email is needed.
+- **Sessions:** sign-in uses an HttpOnly session cookie that lasts 30 days. Passwords are hashed with scrypt before they are saved.
+- **Per-user data:** each account keeps its own models, gallery, chat history, theme, AI provider settings and API keys. New accounts start with an empty gallery.
+- **Sign out:** use the account menu or Account settings.
+- **Storage:** users, sessions, workspaces and API keys are saved in `data/forma.json` (gitignored). Set `FORMA_DATA_FILE` to use another path. Keep this file private because it holds saved API keys.
+- `GET /api/auth/me` returns the signed-in user and workspace, or 401 when nobody is signed in.
+
 ## AI modes
 
 - **Local demo engine (default, no key needed).** Builds 9 starter models (rocket, cabin, robot, car, planet, snowman, chair, table, mug), adds primitives, recolors and re-materials parts, moves/rotates/scales, duplicates and deletes. It is deterministic and handles common phrasing, but it is not a general-purpose model.
-- **Cloud AI (optional).** Copy `.env.example` to `.env` and set `OPENAI_API_KEY` or `ANTHROPIC_API_KEY`. Optional: `OPENAI_MODEL`, `OPENAI_BASE_URL`, `ANTHROPIC_MODEL`. The server sends the conversation and current scene to the model with a structured output schema, applies the returned operations, and falls back to the local engine if the call fails. Keys stay on the server.
+- **Your own provider.** Open **Account settings → AI provider**. Each account saves its own keys and endpoint settings on the server:
+  - **OpenAI** and **Anthropic:** paste a key and click **Save key**.
+  - **OpenRouter:** paste a key and set the model name (default `openai/gpt-4o-mini`).
+  - **Ollama:** runs models on your machine through Ollama's OpenAI-compatible API. Set the endpoint (default `http://127.0.0.1:11434/v1`) and model (default `llama3.2`). No API key is needed.
+  - **Custom endpoint:** any OpenAI-compatible server. Set the endpoint URL (for example `https://example.com/v1`), model name and an optional API key.
+  - Keys are never sent back to the browser. You can replace or remove a key at any time. Pick a provider, or leave **Auto** to use the first ready keyed provider or configured custom endpoint. Ollama stays opt-in.
+- **Optional server keys.** Copy `.env.example` to `.env` and set `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` or `OPENROUTER_API_KEY` to provide a fallback key for all users. Optional: `OPENAI_MODEL`, `OPENAI_BASE_URL`, `ANTHROPIC_MODEL`, `OPENROUTER_MODEL`. A user's own key wins over the server key.
+- In AI mode, the server sends the conversation and current scene to the model with a structured output schema, applies the returned operations, and falls back to the local engine if the call fails.
+- Custom endpoints and Ollama are called from the Forma server, so the server must be able to reach them. Only connect endpoints you trust.
 
-`GET /api/chat` reports the active mode (`local` or `ai`) and the available providers.
-
-Each account can pick an AI provider in **Account settings**: Auto (server default), Local demo engine, OpenAI or Anthropic. Cloud choices are enabled only when the server has the matching key. The choice is sent with each chat request; if the chosen provider is unavailable, the server uses the local engine.
+`GET /api/chat?provider=<auto|local|openai|anthropic|openrouter|ollama|custom>` reports the active mode and available providers for the signed-in user. Chat requires a signed-in account.
 
 ## Studio controls
 
@@ -33,29 +49,32 @@ Each account can pick an AI provider in **Account settings**: Auto (server defau
 - **Inspector:** color swatches and custom color, material presets (Matte, Plastic, Metal, Glass, Glow), numeric position/rotation/scale, duplicate and delete.
 - **Scene panel:** outliner, add-shape tray (box, sphere, cylinder, cone, torus, capsule, wedge).
 - **History:** undo/redo buttons and `Cmd/Ctrl+Z` / `Shift+Cmd/Ctrl+Z`. `Delete`/`Backspace` removes the selected part. `Esc` clears selection and closes panels.
-- **Model gallery:** click the **forma** link in the top left to leave the studio and see all your models as 3D preview cards. Click a card to open that model in the studio. Click the big **New model** plus card to start a new empty model in the studio. Click **forma** again (or press `Esc`) to go back to the studio. Each account can hold up to 24 models.
-- **Accounts:** the account button in the top bar switches between local accounts, opens account settings and shows the theme control. **Account settings** lets you create an account, edit its profile, choose its AI provider and set its theme. Each account keeps its own models, chat history, theme and AI provider in this browser. Accounts have no password and do not sync between browsers.
-- **Theme:** System (follows the OS light/dark setting), Light or Dark. Set it per account in the account menu or account settings, or click the theme icon in the top bar to cycle.
+- **Model gallery:** click the **forma** link in the top left to leave the studio and see all your models as 3D preview cards. Click a card to open that model. Click the big **New model** plus card to start a new empty model. Each card has a three-dot menu with **Open in studio** and **Delete**. Delete asks for confirmation and works on any model, including the last one. Click **forma** again (or press `Esc`) to go back to the studio. Each account can hold up to 24 models.
+- **Side panels:** drag the divider next to the Scene panel or the AI Copilot panel to change its width. Double-click a divider to reset it. When a divider has focus, the left and right arrow keys resize the panel. Widths are saved in the browser.
+- **Account:** the account button in the top bar shows the signed-in username, opens Account settings (AI keys, providers and theme) and signs out.
+- **Theme:** System (follows the OS light/dark setting), Light or Dark. The landing page follows the system theme. The studio uses the account theme, set in the account menu or Account settings, or cycled with the theme icon in the top bar.
 - **Export:** binary glTF (`.glb`) for Blender, web and AR, or scene JSON with parts, colors and transforms.
-- **Responsive:** on narrow screens the scene and copilot panels become drawers, toggled from the top bar.
+- **Responsive:** on narrow screens the scene and copilot panels become drawers, toggled from the top bar. The landing page stacks into one column.
 
 ## Project layout
 
 ```
 src/
-  App.tsx                 studio state, history, chat, export, shortcuts
-  components/             Viewport, TopBar, Sidebar, Copilot, Gallery, AccountModal, ShapeGlyph
+  App.tsx                 session check and auth shell
+  components/             Studio, Landing, Viewport, TopBar, Sidebar, Copilot, Gallery, AccountModal, ShapeGlyph
   scene/                  types, presets, operations, localEngine
-  lib/                    accounts, theme, download helpers
+  lib/                    accounts (shared account/workspace types and helpers), theme, download
   styles.css              design system and responsive layout
 server/
+  store.ts                JSON data file, users, sessions, workspaces, API keys
+  api.ts                  /api routes for auth, workspace, keys and chat
+  chat.ts                 AI call, provider selection, fallback
   schema.ts               structured AI output schema
-  chat.ts                 AI call, fallback, request sanitization
-server.ts                 production static server
-vite.config.ts            dev server plus /api/chat middleware
+server.ts                 production static server plus API
+vite.config.ts            dev server plus /api middleware
 ```
 
 ## Notes
 
-- Accounts, models, scenes and chat history are saved in browser `localStorage` under `forma.accounts.v1`. The first visit creates a local Guest account with the starter rocket. Reloading restores the active account and model.
+- Workspace edits save to the server shortly after each change. A tab close also tries to flush pending changes.
 - Without a cloud key, freeform prompts outside the local engine's vocabulary get a short explanation and suggested prompts.

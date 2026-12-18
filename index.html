@@ -11,16 +11,8 @@
     <title>Forma — AI 3D Studio</title>
     <script>
       (function () {
-        var theme = 'dark';
-        try {
-          var raw = localStorage.getItem('forma.accounts.v1');
-          var store = raw ? JSON.parse(raw) : null;
-          var accounts = store && Array.isArray(store.accounts) ? store.accounts : [];
-          var active = accounts.find(function (a) { return a.id === store.activeId; }) || accounts[0];
-          var pref = active && (active.theme === 'light' || active.theme === 'dark' || active.theme === 'system') ? active.theme : 'system';
-          var dark = pref === 'dark' || (pref === 'system' && !window.matchMedia('(prefers-color-scheme: light)').matches);
-          theme = dark ? 'dark' : 'light';
-        } catch (error) {}
+        var dark = !window.matchMedia('(prefers-color-scheme: light)').matches;
+        var theme = dark ? 'dark' : 'light';
         document.documentElement.dataset.theme = theme;
         document.documentElement.style.colorScheme = theme;
       })();

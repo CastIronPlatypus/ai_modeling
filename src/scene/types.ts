@@ -34,7 +34,7 @@ export type RawSceneOperation =
 
 export type Tool = 'select' | 'move' | 'rotate' | 'scale';
 export type RenderMode = 'studio' | 'clay' | 'wire';
-export type AiProviderId = 'openai' | 'anthropic';
+export type AiProviderId = 'openai' | 'anthropic' | 'openrouter' | 'ollama' | 'custom';
 export type AiProviderPref = 'auto' | 'local' | AiProviderId;
 
 export interface ChatTurn {

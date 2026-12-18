@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useRef } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Canvas, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
-import { Box, Plus } from 'lucide-react';
+import { Box, Ellipsis, ExternalLink, Plus, Trash2 } from 'lucide-react';
 import type { ModelDoc } from '../lib/accounts';
 import type { ResolvedTheme } from '../lib/theme';
 import type { SceneObject, ShapeKind } from '../scene/types';
@@ -14,6 +14,7 @@ interface GalleryProps {
   busy: boolean;
   onOpenModel: (id: string) => void;
   onNewModel: () => void;
+  onDeleteModel: (id: string) => void;
 }
 
 const geometryCache = new Map<ShapeKind, THREE.BufferGeometry>();
@@ -91,77 +92,192 @@ function ModelPreview({ objects, theme }: { objects: SceneObject[]; theme: Resol
   );
 }
 
-export function Gallery({ models, activeModelId, theme, busy, onOpenModel, onNewModel }: GalleryProps) {
+export function Gallery({ models, activeModelId, theme, busy, onOpenModel, onNewModel, onDeleteModel }: GalleryProps) {
+  const [menuId, setMenuId] = useState<string | null>(null);
+  const [pendingDelete, setPendingDelete] = useState<ModelDoc | null>(null);
   const sorted = useMemo(
     () => [...models].sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : a.updatedAt > b.updatedAt ? -1 : 0)),
     [models],
   );
 
+  useEffect(() => {
+    if (!menuId) return;
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (!target?.closest('.model-menu-wrap')) setMenuId(null);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setMenuId(null);
+    };
+    window.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [menuId]);
+
+  useEffect(() => {
+    if (!pendingDelete) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setPendingDelete(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [pendingDelete]);
+
+  const confirmDelete = () => {
+    if (!pendingDelete || busy) return;
+    const target = pendingDelete;
+    setPendingDelete(null);
+    setMenuId(null);
+    onDeleteModel(target.id);
+  };
+
   return (
-    <main className="gallery-view" aria-label="Your models">
-      <div className="gallery-inner">
-        <header className="gallery-head">
-          <div>
-            <p className="eyebrow">Model gallery</p>
-            <h1>Your models</h1>
-            <p className="gallery-sub">Open a model to keep working on it, or start a new one.</p>
-          </div>
-        </header>
+    <>
+      <main className="gallery-view" aria-label="Your models">
+        <div className="gallery-inner">
+          <header className="gallery-head">
+            <div>
+              <p className="eyebrow">Model gallery</p>
+              <h1>Your models</h1>
+              <p className="gallery-sub">Open a model to keep working on it, or start a new one.</p>
+            </div>
+          </header>
 
-        <div className="gallery-grid">
-          <button
-            type="button"
-            className="new-model-card"
-            onClick={onNewModel}
-            disabled={busy}
-            title="Start a new model"
-            aria-label="Start a new model"
-          >
-            <span className="new-model-plus" aria-hidden="true"><Plus size={38} strokeWidth={2.4} /></span>
-            <span className="new-model-title">New model</span>
-            <span className="new-model-sub">Start with an empty stage</span>
-          </button>
+          <div className="gallery-grid">
+            <button
+              type="button"
+              className="new-model-card"
+              onClick={onNewModel}
+              disabled={busy}
+              title="Start a new model"
+              aria-label="Start a new model"
+            >
+              <span className="new-model-plus" aria-hidden="true"><Plus size={38} strokeWidth={2.4} /></span>
+              <span className="new-model-title">New model</span>
+              <span className="new-model-sub">Start with an empty stage</span>
+            </button>
 
-          {sorted.map((model) => {
-            const active = model.id === activeModelId;
-            return (
-              <article key={model.id} className={`model-card ${active ? 'is-active' : ''}`}>
-                <button
-                  type="button"
-                  className="model-card-open"
-                  onClick={() => onOpenModel(model.id)}
-                  disabled={busy}
-                  title={`Open ${model.name}`}
-                  aria-label={`Open ${model.name} in the studio`}
-                >
-                  <span className="model-card-stage">
-                    <Canvas
-                      key={theme}
-                      className="model-card-canvas"
-                      frameloop="demand"
-                      dpr={[1, 1.5]}
-                      gl={{ antialias: true, alpha: true }}
-                      camera={{ fov: 36, near: 0.1, far: 200, position: [6, 5, 8] }}
+            {sorted.map((model) => {
+              const active = model.id === activeModelId;
+              const menuOpen = menuId === model.id;
+              return (
+                <article key={model.id} className={`model-card ${active ? 'is-active' : ''} ${menuOpen ? 'has-menu' : ''}`}>
+                  <button
+                    type="button"
+                    className="model-card-open"
+                    onClick={() => onOpenModel(model.id)}
+                    disabled={busy}
+                    title={`Open ${model.name}`}
+                    aria-label={`Open ${model.name} in the studio`}
+                  >
+                    <span className="model-card-stage">
+                      <Canvas
+                        key={theme}
+                        className="model-card-canvas"
+                        frameloop="demand"
+                        dpr={[1, 1.5]}
+                        gl={{ antialias: true, alpha: true }}
+                        camera={{ fov: 36, near: 0.1, far: 200, position: [6, 5, 8] }}
+                      >
+                        <ModelPreview objects={model.scene} theme={theme} />
+                      </Canvas>
+                      {model.scene.length === 0 && (
+                        <span className="model-card-empty" aria-hidden="true"><Box size={22} /></span>
+                      )}
+                    </span>
+                    <span className="model-card-meta">
+                      <strong>{model.name}</strong>
+                      <small>
+                        {model.scene.length} {model.scene.length === 1 ? 'part' : 'parts'}
+                        {active ? ' · Open in studio' : ''}
+                      </small>
+                    </span>
+                  </button>
+
+                  <div className="model-menu-wrap">
+                    <button
+                      type="button"
+                      className="model-menu-btn"
+                      aria-label={`Actions for ${model.name}`}
+                      aria-haspopup="menu"
+                      aria-expanded={menuOpen}
+                      title="Model actions"
+                      disabled={busy}
+                      onClick={() => setMenuId((current) => (current === model.id ? null : model.id))}
                     >
-                      <ModelPreview objects={model.scene} theme={theme} />
-                    </Canvas>
-                    {model.scene.length === 0 && (
-                      <span className="model-card-empty" aria-hidden="true"><Box size={22} /></span>
+                      <Ellipsis size={17} />
+                    </button>
+                    {menuOpen && (
+                      <div className="model-menu" role="menu" aria-label={`Actions for ${model.name}`}>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          className="model-menu-item"
+                          onClick={() => {
+                            setMenuId(null);
+                            onOpenModel(model.id);
+                          }}
+                        >
+                          <ExternalLink size={14} />
+                          <span>Open in studio</span>
+                        </button>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          className="model-menu-item is-danger"
+                          disabled={busy}
+                          title="Delete this model"
+                          onClick={() => {
+                            setMenuId(null);
+                            setPendingDelete(model);
+                          }}
+                        >
+                          <Trash2 size={14} />
+                          <span>Delete</span>
+                        </button>
+                      </div>
                     )}
-                  </span>
-                  <span className="model-card-meta">
-                    <strong>{model.name}</strong>
-                    <small>
-                      {model.scene.length} {model.scene.length === 1 ? 'part' : 'parts'}
-                      {active ? ' · Open in studio' : ''}
-                    </small>
-                  </span>
-                </button>
-              </article>
-            );
-          })}
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+          {models.length === 0 && (
+            <p className="gallery-empty">No models yet. Click New model to start one.</p>
+          )}
         </div>
-      </div>
-    </main>
+      </main>
+
+      {pendingDelete && (
+        <div
+          className="modal-backdrop"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) setPendingDelete(null);
+          }}
+        >
+          <section className="modal confirm-modal" role="alertdialog" aria-modal="true" aria-labelledby="confirm-delete-title" aria-describedby="confirm-delete-desc">
+            <div className="confirm-body">
+              <span className="confirm-icon" aria-hidden="true"><Trash2 size={18} /></span>
+              <h2 id="confirm-delete-title">Delete this model?</h2>
+              <p id="confirm-delete-desc">
+                “{pendingDelete.name}” will be removed from your gallery. You cannot undo this.
+              </p>
+            </div>
+            <div className="confirm-actions">
+              <button type="button" className="btn-ghost" onClick={() => setPendingDelete(null)} disabled={busy}>
+                Cancel
+              </button>
+              <button type="button" className="btn-danger" onClick={confirmDelete} disabled={busy}>
+                <Trash2 size={14} />
+                Delete model
+              </button>
+            </div>
+          </section>
+        </div>
+      )}
+    </>
   );
 }

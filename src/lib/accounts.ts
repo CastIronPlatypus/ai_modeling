@@ -1,12 +1,11 @@
 import { sanitizeScene } from '../scene/operations';
-import { buildStarterScene } from '../scene/presets';
-import type { AiProviderPref, SceneObject } from '../scene/types';
+import type { AiProviderId, AiProviderPref, SceneObject } from '../scene/types';
 import { newId } from '../scene/utils';
 import type { ThemePref } from './theme';
 
-export const ACCOUNT_STORAGE_KEY = 'forma.accounts.v1';
 export const GREETING = "Hi, I'm Forma. I built a starter rocket for you. Tell me what to change, or describe something new to model.";
 export const NEW_MODEL_GREETING = 'New model started. Describe what you want to build, or add a shape from the left.';
+export const MAX_MODELS = 24;
 
 export interface StoredMessage {
   id: string;
@@ -26,26 +25,50 @@ export interface ModelDoc {
   updatedAt: string;
 }
 
-export interface Account {
-  id: string;
-  name: string;
-  email: string;
-  color: string;
-  createdAt: string;
-  theme: ThemePref;
-  aiProvider: AiProviderPref;
-  models: ModelDoc[];
-  activeModelId: string;
+export interface ProviderSettings {
+  openrouterModel: string;
+  ollamaUrl: string;
+  ollamaModel: string;
+  customUrl: string;
+  customModel: string;
 }
 
-export interface AccountStore {
-  activeId: string;
-  accounts: Account[];
+export const DEFAULT_PROVIDER_SETTINGS: ProviderSettings = {
+  openrouterModel: 'openai/gpt-4o-mini',
+  ollamaUrl: 'http://127.0.0.1:11434/v1',
+  ollamaModel: 'llama3.2',
+  customUrl: '',
+  customModel: '',
+};
+
+export interface Workspace {
+  models: ModelDoc[];
+  activeModelId: string;
+  theme: ThemePref;
+  aiProvider: AiProviderPref;
+  providerSettings: ProviderSettings;
+}
+
+export type KeyProviderId = 'openai' | 'anthropic' | 'openrouter' | 'custom';
+export type UserKeys = Partial<Record<KeyProviderId, string>>;
+
+export interface PublicUser {
+  id: string;
+  username: string;
+}
+
+export type HasKeys = Record<KeyProviderId, boolean>;
+
+export interface PublicWorkspace extends Workspace {
+  hasKeys: HasKeys;
+}
+
+export interface AuthResponse {
+  user: PublicUser;
+  workspace: PublicWorkspace;
 }
 
 const AVATAR_COLORS = ['#E0552E', '#2F6FD6', '#2F8F5B', '#6B4FA3', '#C2557A', '#A97A12'];
-const MAX_ACCOUNTS = 12;
-export const MAX_MODELS = 24;
 const MAX_STORED_MESSAGES = 80;
 
 export function greetingMessage(): StoredMessage {
@@ -76,19 +99,53 @@ function createBlankModel(existing: ModelDoc[]): ModelDoc {
   };
 }
 
+export function createStarterWorkspace(): Workspace {
+  return {
+    models: [],
+    activeModelId: '',
+    theme: 'system',
+    aiProvider: 'auto',
+    providerSettings: { ...DEFAULT_PROVIDER_SETTINGS },
+  };
+}
+
 export function initials(name: string): string {
   const words = name.trim().split(/\s+/).filter(Boolean);
   if (words.length === 0) return '?';
-  const letters = words.slice(0, 2).map((word) => (word[0] ?? '').toUpperCase()).join('');
-  return letters || '?';
+  if (words.length === 1) return (words[0] ?? '').slice(0, 2).toUpperCase();
+  return words.slice(0, 2).map((word) => (word[0] ?? '').toUpperCase()).join('');
+}
+
+export function avatarColor(seed: string): string {
+  let hash = 0;
+  for (const char of seed) hash = (hash * 31 + char.charCodeAt(0)) >>> 0;
+  return AVATAR_COLORS[hash % AVATAR_COLORS.length] ?? '#E0552E';
 }
 
 function toThemePref(value: unknown): ThemePref {
   return value === 'light' || value === 'dark' || value === 'system' ? value : 'system';
 }
 
+const AI_PROVIDER_IDS: AiProviderId[] = ['openai', 'anthropic', 'openrouter', 'ollama', 'custom'];
+
 function toAiProvider(value: unknown): AiProviderPref {
-  return value === 'local' || value === 'openai' || value === 'anthropic' || value === 'auto' ? value : 'auto';
+  if (value === 'local' || value === 'auto') return value;
+  return typeof value === 'string' && (AI_PROVIDER_IDS as string[]).includes(value) ? (value as AiProviderId) : 'auto';
+}
+
+function cleanSetting(value: unknown, maxLength: number): string {
+  return typeof value === 'string' ? value.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, maxLength) : '';
+}
+
+function sanitizeProviderSettings(raw: unknown): ProviderSettings {
+  const source = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  return {
+    openrouterModel: cleanSetting(source.openrouterModel, 120) || DEFAULT_PROVIDER_SETTINGS.openrouterModel,
+    ollamaUrl: cleanSetting(source.ollamaUrl, 200) || DEFAULT_PROVIDER_SETTINGS.ollamaUrl,
+    ollamaModel: cleanSetting(source.ollamaModel, 120) || DEFAULT_PROVIDER_SETTINGS.ollamaModel,
+    customUrl: cleanSetting(source.customUrl, 200),
+    customModel: cleanSetting(source.customModel, 120),
+  };
 }
 
 function cleanStrings(value: unknown, maxItems: number, maxLength: number): string[] | undefined {
@@ -140,170 +197,72 @@ function normalizeModel(raw: unknown, fallbackName: string): ModelDoc | null {
   };
 }
 
-function normalizeAccount(raw: unknown, index: number): Account | null {
-  if (!raw || typeof raw !== 'object') return null;
-  const source = raw as Record<string, unknown>;
-  const fallbackColor = AVATAR_COLORS[index % AVATAR_COLORS.length] ?? '#E0552E';
-  const now = new Date().toISOString();
+/** Validates and cleans a workspace from storage or the network. */
+export function sanitizeWorkspace(raw: unknown): Workspace {
+  const source = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
   const models: ModelDoc[] = [];
-  const seenModels = new Set<string>();
+  const seen = new Set<string>();
   if (Array.isArray(source.models)) {
     for (const item of source.models.slice(0, MAX_MODELS)) {
       const model = normalizeModel(item, `Model ${models.length + 1}`);
-      if (model && !seenModels.has(model.id)) {
-        seenModels.add(model.id);
+      if (model && !seen.has(model.id)) {
+        seen.add(model.id);
         models.push(model);
       }
     }
   }
-  // Older saves kept one scene per account; move it into a model.
-  if (models.length === 0) {
-    const legacyName = typeof source.projectName === 'string' && source.projectName.trim() ? source.projectName.trim().slice(0, 40) : 'Orbit One';
-    const legacyModel: ModelDoc = {
-      id: newId('model'),
-      name: legacyName,
-      scene: Array.isArray(source.scene) ? sanitizeScene(source.scene) : buildStarterScene(),
-      messages: normalizeMessages(source.messages),
-      createdAt: typeof source.createdAt === 'string' ? source.createdAt : now,
-      updatedAt: now,
-    };
-    models.push(legacyModel);
-  }
   const activeModelId = typeof source.activeModelId === 'string' && models.some((model) => model.id === source.activeModelId)
     ? source.activeModelId
-    : (models[0] as ModelDoc).id;
+    : models[0]?.id ?? '';
   return {
-    id: typeof source.id === 'string' && source.id ? source.id.slice(0, 64) : newId('acct'),
-    name: typeof source.name === 'string' && source.name.trim() ? source.name.trim().slice(0, 40) : 'Guest',
-    email: typeof source.email === 'string' ? source.email.trim().slice(0, 80) : '',
-    color: typeof source.color === 'string' && /^#[0-9a-f]{6}$/i.test(source.color) ? source.color : fallbackColor,
-    createdAt: typeof source.createdAt === 'string' ? source.createdAt : now,
-    theme: toThemePref(source.theme),
-    aiProvider: toAiProvider(source.aiProvider),
     models,
     activeModelId,
+    theme: toThemePref(source.theme),
+    aiProvider: toAiProvider(source.aiProvider),
+    providerSettings: sanitizeProviderSettings(source.providerSettings),
   };
 }
 
-function newAccount(name: string, email: string, index: number): Account {
-  const now = new Date().toISOString();
-  const starter: ModelDoc = {
-    id: newId('model'),
-    name: 'Orbit One',
-    scene: buildStarterScene(),
-    messages: [greetingMessage()],
-    createdAt: now,
-    updatedAt: now,
-  };
-  return {
-    id: newId('acct'),
-    name,
-    email,
-    color: AVATAR_COLORS[index % AVATAR_COLORS.length] ?? '#E0552E',
-    createdAt: now,
-    theme: 'system',
-    aiProvider: 'auto',
-    models: [starter],
-    activeModelId: starter.id,
-  };
-}
-
-/** Reads accounts from this browser. Falls back to a single local Guest account. */
-export function loadStore(): AccountStore {
-  try {
-    const raw = window.localStorage.getItem(ACCOUNT_STORAGE_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw) as unknown;
-      if (parsed && typeof parsed === 'object') {
-        const source = parsed as { activeId?: unknown; accounts?: unknown };
-        const accounts: Account[] = [];
-        const seen = new Set<string>();
-        if (Array.isArray(source.accounts)) {
-          for (const item of source.accounts.slice(0, MAX_ACCOUNTS)) {
-            const account = normalizeAccount(item, accounts.length);
-            if (account && !seen.has(account.id)) {
-              seen.add(account.id);
-              accounts.push(account);
-            }
-          }
-        }
-        if (accounts.length > 0) {
-          const first = accounts[0] as Account;
-          const activeId = typeof source.activeId === 'string' && accounts.some((a) => a.id === source.activeId) ? source.activeId : first.id;
-          return { activeId, accounts };
-        }
-      }
-    }
-  } catch {
-    // Ignore unreadable storage and start fresh.
-  }
-  const guest = newAccount('Guest', '', 0);
-  return { activeId: guest.id, accounts: [guest] };
-}
-
-export function saveStore(store: AccountStore): void {
-  try {
-    window.localStorage.setItem(ACCOUNT_STORAGE_KEY, JSON.stringify(store));
-  } catch {
-    // Storage can be full or blocked; the studio still works for this session.
-  }
-}
-
-export function withActiveAccount(store: AccountStore, id: string): AccountStore {
-  if (!store.accounts.some((account) => account.id === id)) return store;
-  return store.activeId === id ? store : { ...store, activeId: id };
-}
-
-export function updateAccount(store: AccountStore, id: string, patch: Partial<Account>): AccountStore {
-  if (!store.accounts.some((account) => account.id === id)) return store;
-  return {
-    ...store,
-    accounts: store.accounts.map((account) => (account.id === id ? { ...account, ...patch } : account)),
-  };
-}
-
-export function addAccount(store: AccountStore, name: string, email: string): { store: AccountStore; account: Account } | null {
-  if (store.accounts.length >= MAX_ACCOUNTS) return null;
-  const account = newAccount(name, email, store.accounts.length);
-  return {
-    store: { activeId: account.id, accounts: [...store.accounts, account] },
-    account,
-  };
-}
-
-export function updateModel(
-  store: AccountStore,
-  accountId: string,
+export function updateModel<T extends Workspace>(
+  workspace: T,
   modelId: string,
   patch: Partial<Pick<ModelDoc, 'name' | 'scene' | 'messages'>>,
-): AccountStore {
-  const account = store.accounts.find((item) => item.id === accountId);
-  if (!account || !account.models.some((model) => model.id === modelId)) return store;
+): T {
+  if (!workspace.models.some((model) => model.id === modelId)) return workspace;
   const updatedAt = new Date().toISOString();
   return {
-    ...store,
-    accounts: store.accounts.map((item) =>
-      item.id === accountId
-        ? {
-            ...item,
-            models: item.models.map((model) => (model.id === modelId ? { ...model, ...patch, updatedAt } : model)),
-          }
-        : item,
-    ),
+    ...workspace,
+    models: workspace.models.map((model) => (model.id === modelId ? { ...model, ...patch, updatedAt } : model)),
+  } as T;
+}
+
+export function addModel<T extends Workspace>(workspace: T): { workspace: T; model: ModelDoc } | null {
+  if (workspace.models.length >= MAX_MODELS) return null;
+  const model = createBlankModel(workspace.models);
+  return {
+    workspace: {
+      ...workspace,
+      models: [...workspace.models, model],
+      activeModelId: model.id,
+    } as T,
+    model,
   };
 }
 
-export function addModel(store: AccountStore, accountId: string): { store: AccountStore; model: ModelDoc } | null {
-  const account = store.accounts.find((item) => item.id === accountId);
-  if (!account || account.models.length >= MAX_MODELS) return null;
-  const model = createBlankModel(account.models);
-  const nextAccount: Account = {
-    ...account,
-    models: [...account.models, model],
-    activeModelId: model.id,
-  };
+export function deleteModel<T extends Workspace>(
+  workspace: T,
+  modelId: string,
+): { workspace: T; removed: ModelDoc } | null {
+  const removed = workspace.models.find((model) => model.id === modelId);
+  if (!removed) return null;
+  const models = workspace.models.filter((model) => model.id !== modelId);
+  let activeModelId = workspace.activeModelId;
+  if (activeModelId === modelId) {
+    const next = [...models].sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : a.updatedAt > b.updatedAt ? -1 : 0))[0];
+    activeModelId = next?.id ?? '';
+  }
   return {
-    store: updateAccount(store, accountId, nextAccount),
-    model,
+    workspace: { ...workspace, models, activeModelId } as T,
+    removed,
   };
 }

@@ -1,5 +1,5 @@
 import { join, normalize } from 'node:path';
-import { handleChat } from './server/chat';
+import { handleApi } from './server/api';
 
 const dist = join(import.meta.dir, 'dist');
 const port = Number(process.env.PORT ?? 3000);
@@ -9,8 +9,11 @@ const server = Bun.serve({
   port,
   async fetch(request) {
     const url = new URL(request.url);
-    if (url.pathname === '/api/chat') return handleChat(request);
-    if (url.pathname === '/api/health') return Response.json({ ok: true });
+    if (url.pathname.startsWith('/api/')) {
+      const response = await handleApi(request);
+      if (response) return response;
+      return Response.json({ error: 'Not found.' }, { status: 404 });
+    }
 
     const relative = normalize(decodeURIComponent(url.pathname)).replace(/^([/\\]|\.\.([/\\]|$))+/, '');
     const candidate = join(dist, relative === '' ? 'index.html' : relative);

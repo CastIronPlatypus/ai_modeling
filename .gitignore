@@ -29,6 +29,9 @@ node_modules/
 .venv/
 venv/
 
+# Local user data (accounts, sessions, workspaces, API keys)
+data/
+
 # Local AI agent settings
 .claude/settings.local.json
 .ee/

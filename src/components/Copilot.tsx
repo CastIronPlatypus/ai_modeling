@@ -108,7 +108,7 @@ export function Copilot({ messages, thinking, status, open, onSend, onResetChat,
       {status?.mode === 'local' && (
         <div className="mode-note">
           <Info size={13} />
-          <span>Local demo engine. Choose a cloud provider in account settings, or add a server API key.</span>
+          <span>Local demo engine. Add a provider or endpoint in account settings to use AI models.</span>
         </div>
       )}
 

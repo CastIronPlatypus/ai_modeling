@@ -1,6 +1,8 @@
 import { generateText, Output } from 'ai';
 import { createAnthropic } from '@ai-sdk/anthropic';
 import { createOpenAI } from '@ai-sdk/openai';
+import { DEFAULT_PROVIDER_SETTINGS } from '../src/lib/accounts';
+import type { ProviderSettings, UserKeys } from '../src/lib/accounts';
 import { runLocalEngine } from '../src/scene/localEngine';
 import { applyOperations, sanitizeScene } from '../src/scene/operations';
 import type {
@@ -49,45 +51,104 @@ REPLY AND SUGGESTIONS
 - "reply" is 1-2 short, friendly sentences in plain text. No markdown, no lists, no code fences. Say what you built or changed.
 - "suggestions" is exactly 3 short follow-up prompts (max 6 words each) that fit the current result and that you could perform next.`;
 
+const OPENROUTER_BASE_URL = 'https://openrouter.ai/api/v1';
+const DEFAULT_OPENAI_MODEL = 'gpt-4o-mini';
+const DEFAULT_ANTHROPIC_MODEL = 'claude-haiku-4-5';
+const DEFAULT_OPENROUTER_MODEL = 'openai/gpt-4o-mini';
+const DEFAULT_OLLAMA_URL = 'http://127.0.0.1:11434/v1';
+const DEFAULT_OLLAMA_MODEL = 'llama3.2';
+
 interface CloudProvider {
   id: AiProviderId;
   label: string;
   model: string;
+  /** Also picked by Auto, in list order. Ollama stays opt-in. */
+  auto: boolean;
 }
 
-function configuredProviders(): CloudProvider[] {
+/** Accepts only plain http(s) URLs without embedded credentials. */
+function cleanBaseUrl(raw: string, appendV1 = false): string | null {
+  const value = raw.trim();
+  if (!value) return null;
+  try {
+    const url = new URL(value);
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
+    if (url.username || url.password) return null;
+    url.search = '';
+    url.hash = '';
+    let path = url.pathname.replace(/\/+$/, '');
+    if (path === '') path = appendV1 ? '/v1' : '';
+    url.pathname = path || '/';
+    const out = url.toString().replace(/\/+$/, '');
+    return out || null;
+  } catch {
+    return null;
+  }
+}
+
+function configuredProviders(userKeys: UserKeys, settings: ProviderSettings): CloudProvider[] {
   const providers: CloudProvider[] = [];
-  const baseURL = process.env.OPENAI_BASE_URL;
-  if (process.env.OPENAI_API_KEY || baseURL) {
+  const openaiBase = process.env.OPENAI_BASE_URL;
+  if (process.env.OPENAI_API_KEY || openaiBase || userKeys.openai) {
     providers.push({
       id: 'openai',
-      label: baseURL ? 'OpenAI-compatible' : 'OpenAI',
-      model: process.env.OPENAI_MODEL ?? 'gpt-4o-mini',
+      label: openaiBase ? 'OpenAI-compatible' : 'OpenAI',
+      model: process.env.OPENAI_MODEL ?? DEFAULT_OPENAI_MODEL,
+      auto: true,
     });
   }
-  if (process.env.ANTHROPIC_API_KEY) {
+  if (process.env.ANTHROPIC_API_KEY || userKeys.anthropic) {
     providers.push({
       id: 'anthropic',
       label: 'Anthropic',
-      model: process.env.ANTHROPIC_MODEL ?? 'claude-haiku-4-5',
+      model: process.env.ANTHROPIC_MODEL ?? DEFAULT_ANTHROPIC_MODEL,
+      auto: true,
     });
   }
+  if (process.env.OPENROUTER_API_KEY || userKeys.openrouter) {
+    providers.push({
+      id: 'openrouter',
+      label: 'OpenRouter',
+      model: settings.openrouterModel.trim() || process.env.OPENROUTER_MODEL || DEFAULT_OPENROUTER_MODEL,
+      auto: true,
+    });
+  }
+  if (cleanBaseUrl(settings.customUrl) && settings.customModel.trim()) {
+    providers.push({
+      id: 'custom',
+      label: 'Custom endpoint',
+      model: settings.customModel.trim(),
+      auto: true,
+    });
+  }
+  providers.push({
+    id: 'ollama',
+    label: 'Ollama',
+    model: settings.ollamaModel.trim() || DEFAULT_OLLAMA_MODEL,
+    auto: false,
+  });
   return providers;
 }
 
+const PROVIDER_PREFS: AiProviderPref[] = ['auto', 'local', 'openai', 'anthropic', 'openrouter', 'ollama', 'custom'];
+
 function toAiProviderPref(value: unknown): AiProviderPref {
-  return value === 'local' || value === 'openai' || value === 'anthropic' || value === 'auto' ? value : 'auto';
+  return typeof value === 'string' && (PROVIDER_PREFS as string[]).includes(value) ? (value as AiProviderPref) : 'auto';
 }
 
-/** Picks the cloud provider from env keys and the account preference, or the local engine. */
-function resolveStatus(pref: AiProviderPref = 'auto'): ServerStatus {
-  const providers = configuredProviders();
+/** Picks the AI provider from the user's keys, saved endpoint settings and preference, or the local engine. */
+function resolveStatus(
+  pref: AiProviderPref = 'auto',
+  userKeys: UserKeys = {},
+  settings: ProviderSettings = DEFAULT_PROVIDER_SETTINGS,
+): ServerStatus {
+  const providers = configuredProviders(userKeys, settings);
   const available: AiProviderOption[] = [
     { id: 'local', label: 'Local demo engine' },
     ...providers.map((provider) => ({ id: provider.id, label: provider.label, model: provider.model })),
   ];
   if (pref === 'local') return { mode: 'local', available };
-  const chosen = pref === 'auto' ? providers[0] : providers.find((provider) => provider.id === pref);
+  const chosen = pref === 'auto' ? providers.find((provider) => provider.auto) : providers.find((provider) => provider.id === pref);
   if (!chosen) return { mode: 'local', available };
   return {
     mode: 'ai',
@@ -147,14 +208,39 @@ function toOperations(rawOps: Array<{ type: string; object?: unknown; id?: strin
   return ops;
 }
 
-async function generateAiReply(status: ServerStatus, request: ChatRequest): Promise<ChatResponse> {
-  const model =
-    status.providerId === 'anthropic'
-      ? createAnthropic({ apiKey: process.env.ANTHROPIC_API_KEY })(status.model ?? 'claude-haiku-4-5') // ubs:ignore -- reads env var, not a hardcoded secret
-      : createOpenAI({
-          apiKey: process.env.OPENAI_API_KEY ?? 'not-needed', // ubs:ignore -- env var; placeholder key for custom base URLs
-          baseURL: process.env.OPENAI_BASE_URL || undefined,
-        })(status.model ?? 'gpt-4o-mini');
+async function generateAiReply(
+  status: ServerStatus,
+  request: ChatRequest,
+  userKeys: UserKeys,
+  settings: ProviderSettings,
+): Promise<ChatResponse> {
+  let model;
+  if (status.providerId === 'anthropic') {
+    model = createAnthropic({ apiKey: userKeys.anthropic || process.env.ANTHROPIC_API_KEY })(status.model ?? DEFAULT_ANTHROPIC_MODEL); // ubs:ignore -- user or env key, not a hardcoded secret
+  } else if (status.providerId === 'openrouter') {
+    model = createOpenAI({
+      apiKey: userKeys.openrouter || process.env.OPENROUTER_API_KEY || 'not-needed', // ubs:ignore -- user or env key
+      baseURL: OPENROUTER_BASE_URL,
+      headers: { 'HTTP-Referer': 'http://127.0.0.1', 'X-Title': 'Forma' },
+    }).chat(status.model ?? DEFAULT_OPENROUTER_MODEL);
+  } else if (status.providerId === 'ollama') {
+    model = createOpenAI({
+      apiKey: 'ollama',
+      baseURL: cleanBaseUrl(settings.ollamaUrl || DEFAULT_OLLAMA_URL, true) ?? DEFAULT_OLLAMA_URL,
+    }).chat(status.model ?? DEFAULT_OLLAMA_MODEL);
+  } else if (status.providerId === 'custom') {
+    const baseURL = cleanBaseUrl(settings.customUrl);
+    if (!baseURL) throw new Error('The custom endpoint is not configured.');
+    model = createOpenAI({
+      apiKey: userKeys.custom || 'not-needed', // ubs:ignore -- optional user key; placeholder for local endpoints
+      baseURL,
+    }).chat(status.model ?? settings.customModel.trim());
+  } else {
+    model = createOpenAI({
+      apiKey: userKeys.openai || process.env.OPENAI_API_KEY || 'not-needed', // ubs:ignore -- user or env key; placeholder for custom base URLs
+      baseURL: process.env.OPENAI_BASE_URL || undefined,
+    }).chat(status.model ?? DEFAULT_OPENAI_MODEL);
+  }
 
   const lastUser = [...request.messages].reverse().find((m) => m.role === 'user');
   const history = request.messages
@@ -205,9 +291,15 @@ async function generateAiReply(status: ServerStatus, request: ChatRequest): Prom
   };
 }
 
-export async function handleChat(request: Request): Promise<Response> {
+export async function handleChat(
+  request: Request,
+  context: { userKeys?: UserKeys; providerSettings?: ProviderSettings } = {},
+): Promise<Response> {
+  const userKeys = context.userKeys ?? {};
+  const settings = context.providerSettings ?? DEFAULT_PROVIDER_SETTINGS;
   if (request.method === 'GET') {
-    return Response.json(resolveStatus('auto'), { headers: { 'cache-control': 'no-store' } });
+    const pref = toAiProviderPref(new URL(request.url).searchParams.get('provider'));
+    return Response.json(resolveStatus(pref, userKeys, settings), { headers: { 'cache-control': 'no-store' } });
   }
   if (request.method !== 'POST') {
     return Response.json({ error: 'Method not allowed.' }, { status: 405 });
@@ -224,7 +316,7 @@ export async function handleChat(request: Request): Promise<Response> {
   }
 
   const body = payload as { messages?: unknown; scene?: unknown; selectedId?: unknown; aiProvider?: unknown };
-  const status = resolveStatus(toAiProviderPref(body.aiProvider));
+  const status = resolveStatus(toAiProviderPref(body.aiProvider), userKeys, settings);
   const messages = sanitizeMessages(body.messages);
   const scene = sanitizeScene(body.scene);
   const selectedId = typeof body.selectedId === 'string' ? body.selectedId : null;
@@ -238,7 +330,7 @@ export async function handleChat(request: Request): Promise<Response> {
   if (status.mode === 'local') return Response.json(local);
 
   try {
-    const response = await generateAiReply(status, chatRequest);
+    const response = await generateAiReply(status, chatRequest, userKeys, settings);
     return Response.json(response);
   } catch (error) {
     console.warn(

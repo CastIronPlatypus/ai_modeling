@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
-import { Check, Monitor, Moon, Plus, Sun, X } from 'lucide-react';
-import type { Account } from '../lib/accounts';
-import { initials } from '../lib/accounts';
+import { KeyRound, LogOut, Monitor, Moon, Sun, X } from 'lucide-react';
+import type { HasKeys, KeyProviderId, ProviderSettings, PublicUser } from '../lib/accounts';
+import { avatarColor, initials } from '../lib/accounts';
 import type { ThemePref } from '../lib/theme';
 import type { AiProviderPref, ServerStatus } from '../scene/types';
 
@@ -10,6 +10,22 @@ const THEME_OPTIONS: Array<{ value: ThemePref; label: string; icon: typeof Monit
   { value: 'light', label: 'Light', icon: Sun },
   { value: 'dark', label: 'Dark', icon: Moon },
 ];
+
+const KEY_PROVIDERS: Array<{ id: KeyProviderId; label: string }> = [
+  { id: 'openai', label: 'OpenAI' },
+  { id: 'anthropic', label: 'Anthropic' },
+  { id: 'openrouter', label: 'OpenRouter' },
+  { id: 'custom', label: 'Custom endpoint' },
+];
+
+const EMPTY_KEY_DRAFTS: Record<KeyProviderId, string> = {
+  openai: '',
+  anthropic: '',
+  openrouter: '',
+  custom: '',
+};
+
+type KeyMessage = { ok: boolean; text: string };
 
 export function ThemePicker({
   value,
@@ -46,38 +62,43 @@ export function ThemePicker({
 
 interface AccountModalProps {
   open: boolean;
-  accounts: Account[];
-  activeId: string;
+  user: PublicUser;
+  theme: ThemePref;
+  aiProvider: AiProviderPref;
+  providerSettings: ProviderSettings;
+  hasKeys: HasKeys;
   serverStatus: ServerStatus | null;
   disabled: boolean;
   onClose: () => void;
-  onSwitch: (id: string) => void;
-  onCreate: (name: string, email: string) => void;
-  onUpdate: (patch: { name?: string; email?: string; theme?: ThemePref; aiProvider?: AiProviderPref }) => void;
+  onUpdate: (patch: { theme?: ThemePref; aiProvider?: AiProviderPref; providerSettings?: Partial<ProviderSettings> }) => void;
+  onSaveKey: (provider: KeyProviderId, key: string | null) => Promise<{ ok: boolean; error?: string }>;
+  onLogout: () => void;
 }
 
 export function AccountModal({
   open,
-  accounts,
-  activeId,
+  user,
+  theme,
+  aiProvider,
+  providerSettings,
+  hasKeys,
   serverStatus,
   disabled,
   onClose,
-  onSwitch,
-  onCreate,
   onUpdate,
+  onSaveKey,
+  onLogout,
 }: AccountModalProps) {
-  const active = accounts.find((account) => account.id === activeId) ?? accounts[0];
-  const [profileName, setProfileName] = useState(active?.name ?? '');
-  const [profileEmail, setProfileEmail] = useState(active?.email ?? '');
-  const [newName, setNewName] = useState('');
-  const [newEmail, setNewEmail] = useState('');
+  const [keyDrafts, setKeyDrafts] = useState<Record<KeyProviderId, string>>({ ...EMPTY_KEY_DRAFTS });
+  const [savingProvider, setSavingProvider] = useState<KeyProviderId | null>(null);
+  const [keyMessages, setKeyMessages] = useState<Partial<Record<KeyProviderId, KeyMessage>>>({});
 
   useEffect(() => {
     if (!open) return;
-    setProfileName(active?.name ?? '');
-    setProfileEmail(active?.email ?? '');
-  }, [open, active?.id, active?.name, active?.email]);
+    setKeyDrafts({ ...EMPTY_KEY_DRAFTS });
+    setKeyMessages({});
+    setSavingProvider(null);
+  }, [open]);
 
   useEffect(() => {
     if (!open) return;
@@ -88,47 +109,131 @@ export function AccountModal({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [open, onClose]);
 
-  if (!open || !active) return null;
+  if (!open) return null;
 
-  const available = serverStatus?.available ?? [];
-  const providerOptions: Array<{ id: AiProviderPref; label: string; description: string; disabled?: boolean }> = [
-    {
-      id: 'auto',
-      label: 'Auto',
-      description: serverStatus
-        ? serverStatus.mode === 'ai'
-          ? `Uses the server default: ${serverStatus.provider} · ${serverStatus.model}`
-          : 'Uses the server default. No cloud key is set, so the local engine runs.'
-        : 'Uses the server default.',
-    },
+  const autoDescription =
+    aiProvider === 'auto' && serverStatus?.mode === 'ai'
+      ? `Uses the first ready provider: ${serverStatus.provider} · ${serverStatus.model}`
+      : 'Uses the first provider with a key or endpoint. Otherwise the local engine runs.';
+
+  const providerOptions: Array<{ id: AiProviderPref; label: string; description: string }> = [
+    { id: 'auto', label: 'Auto', description: autoDescription },
     { id: 'local', label: 'Local demo engine', description: 'Built in. Works without an API key.' },
-    ...(['openai', 'anthropic'] as const).map((id) => {
-      const option = available.find((item) => item.id === id);
-      const name = id === 'openai' ? 'OpenAI' : 'Anthropic';
-      return {
-        id,
-        label: option?.label ?? name,
-        description: option
-          ? `Cloud model: ${option.model ?? name}`
-          : `No ${name} key on the server. Add one in .env to use it.`,
-        disabled: !option,
-      };
-    }),
+    {
+      id: 'openai',
+      label: 'OpenAI',
+      description: hasKeys.openai ? 'Your key is saved. This provider is ready to use.' : 'Add your OpenAI API key below to use this provider.',
+    },
+    {
+      id: 'anthropic',
+      label: 'Anthropic',
+      description: hasKeys.anthropic ? 'Your key is saved. This provider is ready to use.' : 'Add your Anthropic API key below to use this provider.',
+    },
+    {
+      id: 'openrouter',
+      label: 'OpenRouter',
+      description: hasKeys.openrouter
+        ? `Your key is saved. Model: ${providerSettings.openrouterModel || 'openai/gpt-4o-mini'}.`
+        : 'Add an OpenRouter key and set a model below.',
+    },
+    {
+      id: 'ollama',
+      label: 'Ollama',
+      description: `Run a model on your own machine. Endpoint: ${providerSettings.ollamaUrl || 'http://127.0.0.1:11434/v1'}.`,
+    },
+    {
+      id: 'custom',
+      label: 'Custom endpoint',
+      description:
+        providerSettings.customUrl && providerSettings.customModel
+          ? `OpenAI-compatible endpoint. Model: ${providerSettings.customModel}.`
+          : 'Connect any OpenAI-compatible endpoint. Set the URL and model below.',
+    },
   ];
 
-  const saveProfile = () => {
-    if (disabled) return;
-    if (!profileName.trim()) return;
-    onUpdate({ name: profileName, email: profileEmail });
+  const updateSetting = (field: keyof ProviderSettings, value: string) => {
+    onUpdate({ providerSettings: { [field]: value } as Partial<ProviderSettings> });
   };
 
-  const createAccount = () => {
-    const cleanName = newName.trim();
-    if (!cleanName || disabled) return;
-    onCreate(cleanName, newEmail);
-    setNewName('');
-    setNewEmail('');
+  const saveKey = async (provider: KeyProviderId, clear = false) => {
+    if (disabled || savingProvider) return;
+    const value = clear ? '' : keyDrafts[provider].trim();
+    if (!clear && !value) return;
+    setSavingProvider(provider);
+    setKeyMessages((prev) => ({ ...prev, [provider]: undefined }));
+    const result = await onSaveKey(provider, clear ? null : value);
+    setSavingProvider(null);
+    if (result.ok) {
+      if (!clear) setKeyDrafts((prev) => ({ ...prev, [provider]: '' }));
+      setKeyMessages((prev) => ({ ...prev, [provider]: { ok: true, text: clear ? 'Key removed.' : 'Key saved.' } }));
+    } else {
+      setKeyMessages((prev) => ({ ...prev, [provider]: { ok: false, text: result.error ?? 'Could not save the key.' } }));
+    }
   };
+
+  const renderKeyEditor = (provider: KeyProviderId, label: string) => (
+    <div className="setting-key">
+      <input
+        className="text-input"
+        type="password"
+        value={keyDrafts[provider]}
+        onChange={(event) => setKeyDrafts((prev) => ({ ...prev, [provider]: event.target.value }))}
+        placeholder={
+          hasKeys[provider]
+            ? 'Key saved. Paste a new key to replace it.'
+            : provider === 'custom'
+              ? 'API key (optional for local endpoints)'
+              : `Paste your ${label} API key`
+        }
+        aria-label={`${label} API key`}
+        autoComplete="off"
+        spellCheck={false}
+        maxLength={400}
+        disabled={disabled || savingProvider === provider}
+      />
+      <button
+        type="button"
+        className="btn-ghost"
+        disabled={disabled || savingProvider !== null || !keyDrafts[provider].trim()}
+        onClick={() => { void saveKey(provider); }}
+      >
+        <KeyRound size={13} />
+        {savingProvider === provider ? 'Saving…' : 'Save key'}
+      </button>
+      {hasKeys[provider] && (
+        <button
+          type="button"
+          className="btn-ghost btn-danger-ghost"
+          disabled={disabled || savingProvider !== null}
+          onClick={() => { void saveKey(provider, true); }}
+        >
+          Remove key
+        </button>
+      )}
+      {keyMessages[provider] && (
+        <span className={`key-message ${keyMessages[provider]?.ok ? 'is-ok' : 'is-error'}`} role="status">
+          {keyMessages[provider]?.text}
+        </span>
+      )}
+    </div>
+  );
+
+  const renderSettingInput = (field: keyof ProviderSettings, label: string, placeholder: string) => (
+    <div className="setting-key">
+      <input
+        className="text-input"
+        type={field.endsWith('Url') ? 'url' : 'text'}
+        value={providerSettings[field]}
+        onChange={(event) => updateSetting(field, event.target.value)}
+        placeholder={placeholder}
+        aria-label={label}
+        autoComplete="off"
+        spellCheck={false}
+        maxLength={field.endsWith('Url') ? 200 : 120}
+        disabled={disabled}
+      />
+    </div>
+  );
 
   return (
     <div
@@ -137,11 +242,11 @@ export function AccountModal({
         if (event.target === event.currentTarget) onClose();
       }}
     >
-      <section className="modal account-modal" role="dialog" aria-modal="true" aria-label="Accounts and settings">
+      <section className="modal account-modal" role="dialog" aria-modal="true" aria-label="Account settings">
         <header className="modal-head">
           <div>
             <p className="eyebrow">Account settings</p>
-            <h2>Accounts, AI provider and theme</h2>
+            <h2>Account, AI provider and theme</h2>
           </div>
           <button type="button" className="icon-btn" onClick={onClose} aria-label="Close account settings" title="Close account settings">
             <X size={16} />
@@ -150,142 +255,62 @@ export function AccountModal({
 
         <div className="account-body">
           <section className="account-section">
-            <h3>Accounts</h3>
-            <p className="account-section-desc">Each account has its own models, chat and settings. Accounts are stored in this browser only.</p>
-            <div className="account-list">
-              {accounts.map((account) => {
-                const isActive = account.id === active.id;
-                return (
-                  <div key={account.id} className={`account-row ${isActive ? 'is-active' : ''}`}>
-                    <span className="avatar" style={{ backgroundColor: account.color }} aria-hidden="true">{initials(account.name)}</span>
-                    <span className="account-row-text">
-                      <strong>{account.name}</strong>
-                      <small>{account.email || 'Local account'}</small>
-                    </span>
-                    {isActive ? (
-                      <span className="account-row-badge"><Check size={12} /> Active</span>
-                    ) : (
-                      <button type="button" className="btn-ghost" disabled={disabled} onClick={() => onSwitch(account.id)}>
-                        Switch
-                      </button>
-                    )}
-                  </div>
-                );
-              })}
+            <h3>Account</h3>
+            <p className="account-section-desc">Your models, gallery, theme and AI keys are saved to your account.</p>
+            <div className="account-identity">
+              <span className="avatar" style={{ backgroundColor: avatarColor(user.username) }} aria-hidden="true">{initials(user.username)}</span>
+              <span className="account-identity-text">
+                <strong>{user.username}</strong>
+                <small>Signed in</small>
+              </span>
+              <button type="button" className="btn-ghost" disabled={disabled} onClick={onLogout}>
+                <LogOut size={13} /> Sign out
+              </button>
             </div>
-
-            <div className="account-add">
-              <p className="menu-label">New account</p>
-              <form
-                className="form-grid"
-                onSubmit={(event) => {
-                  event.preventDefault();
-                  createAccount();
-                }}
-              >
-                <div className="form-field">
-                  <label htmlFor="new-account-name">Name</label>
-                  <input
-                    id="new-account-name"
-                    className="text-input"
-                    value={newName}
-                    onChange={(event) => setNewName(event.target.value)}
-                    placeholder="Studio name"
-                    maxLength={40}
-                    disabled={disabled}
-                  />
-                </div>
-                <div className="form-field">
-                  <label htmlFor="new-account-email">Email (optional)</label>
-                  <input
-                    id="new-account-email"
-                    className="text-input"
-                    type="email"
-                    value={newEmail}
-                    onChange={(event) => setNewEmail(event.target.value)}
-                    placeholder="name@example.com"
-                    maxLength={80}
-                    disabled={disabled}
-                  />
-                </div>
-                <div className="form-actions form-actions-full">
-                  <button type="submit" className="btn-primary" disabled={disabled || !newName.trim()}>
-                    <Plus size={14} /> Create account
-                  </button>
-                </div>
-              </form>
-            </div>
-          </section>
-
-          <section className="account-section">
-            <h3>Profile</h3>
-            <p className="account-section-desc">The name and email for the active account.</p>
-            <form
-              className="form-grid"
-              onSubmit={(event) => {
-                event.preventDefault();
-                saveProfile();
-              }}
-            >
-              <div className="form-field">
-                <label htmlFor="profile-name">Name</label>
-                <input
-                  id="profile-name"
-                  className="text-input"
-                  value={profileName}
-                  onChange={(event) => setProfileName(event.target.value)}
-                  maxLength={40}
-                  disabled={disabled}
-                />
-              </div>
-              <div className="form-field">
-                <label htmlFor="profile-email">Email</label>
-                <input
-                  id="profile-email"
-                  className="text-input"
-                  type="email"
-                  value={profileEmail}
-                  onChange={(event) => setProfileEmail(event.target.value)}
-                  placeholder="name@example.com"
-                  maxLength={80}
-                  disabled={disabled}
-                />
-              </div>
-              <div className="form-actions form-actions-full">
-                <button type="submit" className="btn-ghost" disabled={disabled || !profileName.trim()}>
-                  Save profile
-                </button>
-              </div>
-            </form>
           </section>
 
           <section className="account-section">
             <h3>Appearance</h3>
             <p className="account-section-desc">Follow the system setting, or lock light or dark mode for this account.</p>
-            <ThemePicker value={active.theme} onChange={(theme) => onUpdate({ theme })} disabled={disabled} />
+            <ThemePicker value={theme} onChange={(next) => onUpdate({ theme: next })} disabled={disabled} />
           </section>
 
           <section className="account-section">
             <h3>AI provider</h3>
-            <p className="account-section-desc">Cloud providers need an API key on the studio server (.env). Keys never reach the browser.</p>
+            <p className="account-section-desc">
+              Use the local engine, bring your own OpenAI, Anthropic or OpenRouter key, run a model with Ollama, or
+              connect any OpenAI-compatible endpoint. Saved keys stay on the server and are never shown again.
+            </p>
             <div className="setting-list" role="radiogroup" aria-label="AI provider">
-              {providerOptions.map((option) => (
-                <button
-                  key={option.id}
-                  type="button"
-                  role="radio"
-                  aria-checked={active.aiProvider === option.id}
-                  className={`setting-option ${active.aiProvider === option.id ? 'is-active' : ''}`}
-                  disabled={disabled || option.disabled}
-                  onClick={() => onUpdate({ aiProvider: option.id })}
-                >
-                  <span className="setting-radio" aria-hidden="true" />
-                  <span className="setting-text">
-                    <strong>{option.label}</strong>
-                    <small>{option.description}</small>
-                  </span>
-                </button>
-              ))}
+              {providerOptions.map((option) => {
+                const keyProvider = KEY_PROVIDERS.find((item) => item.id === option.id);
+                const active = aiProvider === option.id;
+                return (
+                  <div key={option.id} className={`setting-card ${active ? 'is-active' : ''}`}>
+                    <button
+                      type="button"
+                      role="radio"
+                      aria-checked={active}
+                      className={`setting-option ${active ? 'is-active' : ''}`}
+                      disabled={disabled}
+                      onClick={() => onUpdate({ aiProvider: option.id })}
+                    >
+                      <span className="setting-radio" aria-hidden="true" />
+                      <span className="setting-text">
+                        <strong>{option.label}</strong>
+                        <small>{option.description}</small>
+                      </span>
+                    </button>
+
+                    {option.id === 'openrouter' && renderSettingInput('openrouterModel', 'OpenRouter model', 'Model, for example openai/gpt-4o-mini')}
+                    {option.id === 'ollama' && renderSettingInput('ollamaUrl', 'Ollama endpoint', 'Endpoint, for example http://127.0.0.1:11434/v1')}
+                    {option.id === 'ollama' && renderSettingInput('ollamaModel', 'Ollama model', 'Model, for example llama3.2')}
+                    {option.id === 'custom' && renderSettingInput('customUrl', 'Custom endpoint', 'Endpoint, for example https://example.com/v1')}
+                    {option.id === 'custom' && renderSettingInput('customModel', 'Custom model', 'Model name')}
+                    {keyProvider && renderKeyEditor(keyProvider.id, keyProvider.label)}
+                  </div>
+                );
+              })}
             </div>
           </section>
         </div>
