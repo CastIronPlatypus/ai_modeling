@@ -80,10 +80,23 @@ export function Copilot({ messages, thinking, status, open, onSend, onResetChat,
           <span className="copilot-mark" aria-hidden="true"><Sparkles size={15} /></span>
           <div className="copilot-title-wrap">
             <h2>AI Copilot</h2>
-            <p className="copilot-sub" title={status?.mode === 'ai' ? `${status.provider} · ${status.model}` : 'Built-in demo engine'}>
+            <p
+              className="copilot-sub"
+              title={
+                status?.mode === 'ai'
+                  ? `${status.provider ?? 'AI'}${status.model ? ` · ${status.model}` : ''}`
+                  : status?.mode === 'none'
+                    ? 'No AI provider configured'
+                    : 'Checking AI provider'
+              }
+            >
               <span className={`status-dot ${status?.mode === 'ai' ? 'is-ai' : ''}`} />
               <span className="copilot-sub-text">
-                {status ? (status.mode === 'ai' ? `${status.provider} · ${status.model}` : 'Local demo engine') : 'Connecting…'}
+                {status
+                  ? status.mode === 'ai'
+                    ? `${status.provider ?? 'AI'}${status.model ? ` · ${status.model}` : ''}`
+                    : 'No AI provider'
+                  : 'Connecting…'}
               </span>
             </p>
           </div>
@@ -105,10 +118,10 @@ export function Copilot({ messages, thinking, status, open, onSend, onResetChat,
         </div>
       </header>
 
-      {status?.mode === 'local' && (
+      {status?.mode === 'none' && (
         <div className="mode-note">
           <Info size={13} />
-          <span>Local demo engine. Add a provider or endpoint in account settings to use AI models.</span>
+          <span>No AI provider is configured. Open Account settings and add a provider key or endpoint to start modeling.</span>
         </div>
       )}
 

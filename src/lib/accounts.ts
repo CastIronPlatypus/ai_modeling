@@ -129,7 +129,6 @@ function toThemePref(value: unknown): ThemePref {
 const AI_PROVIDER_IDS: AiProviderId[] = ['openai', 'anthropic', 'openrouter', 'ollama', 'custom'];
 
 function toAiProvider(value: unknown): AiProviderPref {
-  if (value === 'local' || value === 'auto') return value;
   return typeof value === 'string' && (AI_PROVIDER_IDS as string[]).includes(value) ? (value as AiProviderId) : 'auto';
 }
 

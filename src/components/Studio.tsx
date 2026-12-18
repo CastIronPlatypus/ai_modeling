@@ -400,7 +400,7 @@ export function Studio({ user, initialWorkspace, onLogout }: StudioProps) {
       .then((res) => (res.ok ? res.json() : null))
       .then((data: Partial<ServerStatus> | null) => {
         if (cancelled) return;
-        if (data && (data.mode === 'ai' || data.mode === 'local')) {
+        if (data && (data.mode === 'ai' || data.mode === 'none')) {
           setServerStatus({
             mode: data.mode,
             provider: data.provider,
@@ -409,11 +409,11 @@ export function Studio({ user, initialWorkspace, onLogout }: StudioProps) {
             available: Array.isArray(data.available) ? data.available : undefined,
           });
         } else {
-          setServerStatus({ mode: 'local' });
+          setServerStatus({ mode: 'none' });
         }
       })
       .catch(() => {
-        if (!cancelled) setServerStatus((prev) => prev ?? { mode: 'local' });
+        if (!cancelled) setServerStatus((prev) => prev ?? { mode: 'none' });
       });
     return () => {
       cancelled = true;
@@ -757,12 +757,7 @@ export function Studio({ user, initialWorkspace, onLogout }: StudioProps) {
         ...prev,
         { id: newId('msg'), role: 'assistant', content: data.reply, changes: data.changes, mode: data.mode, suggestions: data.suggestions },
       ]);
-      setServerStatus((prev) => {
-        if (data.mode === 'local' && prev?.mode === 'ai') {
-          return { ...prev, mode: 'local', provider: undefined, providerId: undefined, model: undefined };
-        }
-        return prev ?? { mode: data.mode };
-      });
+      setServerStatus((prev) => prev ?? { mode: 'ai', provider: 'AI model', model: '' });
       if (data.changes.some((change) => /^(Built|Rebuilt|Added)/.test(change))) setFrameSignal((n) => n + 1);
       if (data.changes.some((change) => /^(Built|Rebuilt)/.test(change))) setProjectName(projectNameFromPrompt(clean));
     } catch (error) {

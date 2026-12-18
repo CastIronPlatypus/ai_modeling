@@ -3,7 +3,6 @@ import { createAnthropic } from '@ai-sdk/anthropic';
 import { createOpenAI } from '@ai-sdk/openai';
 import { DEFAULT_PROVIDER_SETTINGS } from '../src/lib/accounts';
 import type { ProviderSettings, UserKeys } from '../src/lib/accounts';
-import { runLocalEngine } from '../src/scene/localEngine';
 import { applyOperations, sanitizeScene } from '../src/scene/operations';
 import type {
   AiProviderId,
@@ -130,26 +129,25 @@ function configuredProviders(userKeys: UserKeys, settings: ProviderSettings): Cl
   return providers;
 }
 
-const PROVIDER_PREFS: AiProviderPref[] = ['auto', 'local', 'openai', 'anthropic', 'openrouter', 'ollama', 'custom'];
+const PROVIDER_PREFS: AiProviderPref[] = ['auto', 'openai', 'anthropic', 'openrouter', 'ollama', 'custom'];
 
 function toAiProviderPref(value: unknown): AiProviderPref {
   return typeof value === 'string' && (PROVIDER_PREFS as string[]).includes(value) ? (value as AiProviderPref) : 'auto';
 }
 
-/** Picks the AI provider from the user's keys, saved endpoint settings and preference, or the local engine. */
+/** Picks a ready provider. A selected provider without credentials falls back to the first ready provider. */
 function resolveStatus(
   pref: AiProviderPref = 'auto',
   userKeys: UserKeys = {},
   settings: ProviderSettings = DEFAULT_PROVIDER_SETTINGS,
 ): ServerStatus {
   const providers = configuredProviders(userKeys, settings);
-  const available: AiProviderOption[] = [
-    { id: 'local', label: 'Local demo engine' },
-    ...providers.map((provider) => ({ id: provider.id, label: provider.label, model: provider.model })),
-  ];
-  if (pref === 'local') return { mode: 'local', available };
-  const chosen = pref === 'auto' ? providers.find((provider) => provider.auto) : providers.find((provider) => provider.id === pref);
-  if (!chosen) return { mode: 'local', available };
+  const available: AiProviderOption[] = providers.map((provider) => ({ id: provider.id, label: provider.label, model: provider.model }));
+  const chosen =
+    pref === 'auto'
+      ? providers.find((provider) => provider.auto)
+      : providers.find((provider) => provider.id === pref) ?? providers.find((provider) => provider.auto);
+  if (!chosen) return { mode: 'none', available };
   return {
     mode: 'ai',
     provider: chosen.label,
@@ -277,15 +275,14 @@ async function generateAiReply(
   else if (applied.updatedIds[0] && applied.scene.some((o) => o.id === applied.updatedIds[0])) selectedId = applied.updatedIds[0];
   else if (request.selectedId && applied.scene.some((o) => o.id === request.selectedId)) selectedId = request.selectedId;
 
-  const localFallback = runLocalEngine(request);
-  const reply = cleanLine(output.reply, 500) || localFallback.reply;
+  const reply = cleanLine(output.reply, 500) || 'Done.';
   const suggestions = output.suggestions.map((s) => cleanLine(s, 60)).filter(Boolean).slice(0, 3);
   return {
     reply,
     scene: applied.scene,
     changedIds: applied.changedIds,
     selectedId,
-    suggestions: suggestions.length ? suggestions : localFallback.suggestions,
+    suggestions,
     changes: applied.changes,
     mode: 'ai',
   };
@@ -325,25 +322,30 @@ export async function handleChat(
     return Response.json({ error: 'A user message is required.' }, { status: 400 });
   }
 
+  if (status.mode !== 'ai') {
+    return Response.json(
+      { error: 'No AI provider is configured. Open Account settings and add a provider key or endpoint.' },
+      { status: 400 },
+    );
+  }
   const chatRequest: ChatRequest = { messages, scene, selectedId };
-  const local = runLocalEngine(chatRequest);
-  if (status.mode === 'local') return Response.json(local);
 
   try {
     const response = await generateAiReply(status, chatRequest, userKeys, settings);
     return Response.json(response);
   } catch (error) {
+    const detail = error instanceof Error ? error.message.slice(0, 240) : 'unknown error';
     console.warn(
       JSON.stringify({
-        event: 'forma_ai_fallback',
+        event: 'forma_ai_error',
         provider: status.provider ?? 'unknown',
         providerId: status.providerId ?? 'none',
-        message: error instanceof Error ? error.message.slice(0, 240) : 'unknown error',
+        message: detail,
       }),
     );
-    return Response.json({
-      ...local,
-      reply: `Cloud AI is unavailable right now, so I used the local engine. ${local.reply}`,
-    });
+    return Response.json(
+      { error: `The AI provider (${status.provider ?? 'unknown'}) could not answer. ${detail}` },
+      { status: 502 },
+    );
   }
 }

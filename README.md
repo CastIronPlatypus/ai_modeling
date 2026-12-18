@@ -28,20 +28,22 @@ Type check: `bun run typecheck`.
 - **Storage:** users, sessions, workspaces and API keys are saved in `data/forma.json` (gitignored). Set `FORMA_DATA_FILE` to use another path. Keep this file private because it holds saved API keys.
 - `GET /api/auth/me` returns the signed-in user and workspace, or 401 when nobody is signed in.
 
-## AI modes
+## AI providers
 
-- **Local demo engine (default, no key needed).** Builds 9 starter models (rocket, cabin, robot, car, planet, snowman, chair, table, mug), adds primitives, recolors and re-materials parts, moves/rotates/scales, duplicates and deletes. It is deterministic and handles common phrasing, but it is not a general-purpose model.
+Every chat message goes to the active AI model, with the current scene and conversation history. Forma has no keyword mode and does not force starter templates; the idea cards only send prompts to the model.
+
 - **Your own provider.** Open **Account settings → AI provider**. Each account saves its own keys and endpoint settings on the server:
   - **OpenAI** and **Anthropic:** paste a key and click **Save key**.
   - **OpenRouter:** paste a key and set the model name (default `openai/gpt-4o-mini`).
   - **Ollama:** runs models on your machine through Ollama's OpenAI-compatible API. Set the endpoint (default `http://127.0.0.1:11434/v1`) and model (default `llama3.2`). No API key is needed.
   - **Custom endpoint:** any OpenAI-compatible server. Set the endpoint URL (for example `https://example.com/v1`), model name and an optional API key.
-  - Keys are never sent back to the browser. You can replace or remove a key at any time. Pick a provider, or leave **Auto** to use the first ready keyed provider or configured custom endpoint. Ollama stays opt-in.
+  - Keys are never sent back to the browser. You can replace or remove a key at any time. Pick a provider, or leave **Auto** to use the first ready keyed provider or configured custom endpoint. If the selected provider has no key or endpoint yet, messages use the first ready provider. Ollama is only used when you pick it.
 - **Optional server keys.** Copy `.env.example` to `.env` and set `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` or `OPENROUTER_API_KEY` to provide a fallback key for all users. Optional: `OPENAI_MODEL`, `OPENAI_BASE_URL`, `ANTHROPIC_MODEL`, `OPENROUTER_MODEL`. A user's own key wins over the server key.
-- In AI mode, the server sends the conversation and current scene to the model with a structured output schema, applies the returned operations, and falls back to the local engine if the call fails.
+- The server sends the conversation and current scene to the model with a structured output schema and applies the returned operations. If the model call fails, the error appears in chat; there is no local fallback reply.
+- If no provider is ready, chat asks you to add one in Account settings and the Copilot shows a notice.
 - Custom endpoints and Ollama are called from the Forma server, so the server must be able to reach them. Only connect endpoints you trust.
 
-`GET /api/chat?provider=<auto|local|openai|anthropic|openrouter|ollama|custom>` reports the active mode and available providers for the signed-in user. Chat requires a signed-in account.
+`GET /api/chat?provider=<auto|openai|anthropic|openrouter|ollama|custom>` reports the active provider and available providers for the signed-in user. Chat requires a signed-in account.
 
 ## Studio controls
 
@@ -62,13 +64,13 @@ Type check: `bun run typecheck`.
 src/
   App.tsx                 session check and auth shell
   components/             Studio, Landing, Viewport, TopBar, Sidebar, Copilot, Gallery, AccountModal, ShapeGlyph
-  scene/                  types, presets, operations, localEngine
+  scene/                  types, operations, presets
   lib/                    accounts (shared account/workspace types and helpers), theme, download
   styles.css              design system and responsive layout
 server/
   store.ts                JSON data file, users, sessions, workspaces, API keys
   api.ts                  /api routes for auth, workspace, keys and chat
-  chat.ts                 AI call, provider selection, fallback
+  chat.ts                 AI call, provider selection, errors
   schema.ts               structured AI output schema
 server.ts                 production static server plus API
 vite.config.ts            dev server plus /api middleware
@@ -77,4 +79,4 @@ vite.config.ts            dev server plus /api middleware
 ## Notes
 
 - Workspace edits save to the server shortly after each change. A tab close also tries to flush pending changes.
-- Without a cloud key, freeform prompts outside the local engine's vocabulary get a short explanation and suggested prompts.
+- Every message is sent to the selected model. Keywords such as "delete" or "move" do not bypass the model.

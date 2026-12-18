@@ -35,7 +35,7 @@ export type RawSceneOperation =
 export type Tool = 'select' | 'move' | 'rotate' | 'scale';
 export type RenderMode = 'studio' | 'clay' | 'wire';
 export type AiProviderId = 'openai' | 'anthropic' | 'openrouter' | 'ollama' | 'custom';
-export type AiProviderPref = 'auto' | 'local' | AiProviderId;
+export type AiProviderPref = 'auto' | AiProviderId;
 
 export interface ChatTurn {
   role: 'user' | 'assistant';
@@ -60,13 +60,13 @@ export interface ChatResponse {
 }
 
 export interface AiProviderOption {
-  id: 'local' | AiProviderId;
+  id: AiProviderId;
   label: string;
   model?: string;
 }
 
 export interface ServerStatus {
-  mode: 'local' | 'ai';
+  mode: 'ai' | 'none';
   provider?: string;
   providerId?: AiProviderId;
   model?: string;

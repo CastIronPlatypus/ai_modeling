@@ -114,27 +114,34 @@ export function AccountModal({
   const autoDescription =
     aiProvider === 'auto' && serverStatus?.mode === 'ai'
       ? `Uses the first ready provider: ${serverStatus.provider} · ${serverStatus.model}`
-      : 'Uses the first provider with a key or endpoint. Otherwise the local engine runs.';
+      : 'Uses the first provider with a key or endpoint. Add one below to start modeling.';
+  const activeFallbackNote =
+    serverStatus?.mode === 'ai' && aiProvider !== 'auto' && serverStatus.providerId !== aiProvider
+      ? ` Messages currently use ${serverStatus.provider} · ${serverStatus.model}.`
+      : '';
 
   const providerOptions: Array<{ id: AiProviderPref; label: string; description: string }> = [
     { id: 'auto', label: 'Auto', description: autoDescription },
-    { id: 'local', label: 'Local demo engine', description: 'Built in. Works without an API key.' },
     {
       id: 'openai',
       label: 'OpenAI',
-      description: hasKeys.openai ? 'Your key is saved. This provider is ready to use.' : 'Add your OpenAI API key below to use this provider.',
+      description: hasKeys.openai
+        ? 'Your key is saved. This provider is ready to use.'
+        : `Add your OpenAI API key below to use this provider.${aiProvider === 'openai' ? activeFallbackNote : ''}`,
     },
     {
       id: 'anthropic',
       label: 'Anthropic',
-      description: hasKeys.anthropic ? 'Your key is saved. This provider is ready to use.' : 'Add your Anthropic API key below to use this provider.',
+      description: hasKeys.anthropic
+        ? 'Your key is saved. This provider is ready to use.'
+        : `Add your Anthropic API key below to use this provider.${aiProvider === 'anthropic' ? activeFallbackNote : ''}`,
     },
     {
       id: 'openrouter',
       label: 'OpenRouter',
       description: hasKeys.openrouter
         ? `Your key is saved. Model: ${providerSettings.openrouterModel || 'openai/gpt-4o-mini'}.`
-        : 'Add an OpenRouter key and set a model below.',
+        : `Add an OpenRouter key and set a model below.${aiProvider === 'openrouter' ? activeFallbackNote : ''}`,
     },
     {
       id: 'ollama',
@@ -278,7 +285,7 @@ export function AccountModal({
           <section className="account-section">
             <h3>AI provider</h3>
             <p className="account-section-desc">
-              Use the local engine, bring your own OpenAI, Anthropic or OpenRouter key, run a model with Ollama, or
+              Choose a provider. Bring your own OpenAI, Anthropic or OpenRouter key, run a model with Ollama, or
               connect any OpenAI-compatible endpoint. Saved keys stay on the server and are never shown again.
             </p>
             <div className="setting-list" role="radiogroup" aria-label="AI provider">
