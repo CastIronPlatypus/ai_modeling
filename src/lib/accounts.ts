@@ -25,6 +25,7 @@ export interface ModelDoc {
   messages: StoredMessage[];
   camera: CameraSettings;
   animation: CameraAnimation;
+  showCamera: boolean;
   createdAt: string;
   updatedAt: string;
 }
@@ -100,6 +101,7 @@ function createBlankModel(existing: ModelDoc[]): ModelDoc {
     messages: [newModelGreeting()],
     camera: { ...DEFAULT_CAMERA, position: [...DEFAULT_CAMERA.position], target: [...DEFAULT_CAMERA.target] },
     animation: { ...DEFAULT_ANIMATION, keyframes: [] },
+    showCamera: true,
     createdAt: now,
     updatedAt: now,
   };
@@ -225,6 +227,7 @@ function normalizeModel(raw: unknown, fallbackName: string): ModelDoc | null {
     messages: normalizeMessages(source.messages),
     camera,
     animation: sanitizeAnimation(source.animation, camera),
+    showCamera: source.showCamera !== false,
     createdAt,
     updatedAt: typeof source.updatedAt === 'string' ? source.updatedAt : createdAt,
   };
@@ -259,7 +262,7 @@ export function sanitizeWorkspace(raw: unknown): Workspace {
 export function updateModel<T extends Workspace>(
   workspace: T,
   modelId: string,
-  patch: Partial<Pick<ModelDoc, 'name' | 'scene' | 'messages' | 'camera' | 'animation'>>,
+  patch: Partial<Pick<ModelDoc, 'name' | 'scene' | 'messages' | 'camera' | 'animation' | 'showCamera'>>,
 ): T {
   if (!workspace.models.some((model) => model.id === modelId)) return workspace;
   const updatedAt = new Date().toISOString();

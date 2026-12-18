@@ -38,7 +38,10 @@ interface ViewportProps {
   frameSignal: number;
   camera: CameraSettings;
   cameraView: boolean;
+  showCamera: boolean;
+  cameraSelected: boolean;
   onSelect: (id: string | null) => void;
+  onSelectCamera: () => void;
   onLiveTransform: (id: string, patch: { position?: Vec3; rotation?: Vec3; scale?: Vec3 }) => void;
   onDragStart: () => void;
   onDragEnd: () => void;
@@ -256,21 +259,71 @@ function CameraRig({
   );
 }
 
-function RenderCameraHelper({ camera }: { camera: CameraSettings }) {
+interface RenderCameraHelperProps {
+  camera: CameraSettings;
+  selected: boolean;
+  theme: 'light' | 'dark';
+  onSelect: () => void;
+}
+
+function RenderCameraHelper({ camera, selected, theme, onSelect }: RenderCameraHelperProps) {
+  useEffect(() => () => {
+    document.body.style.cursor = '';
+  }, []);
+  const pose = useMemo(() => {
+    const position = new THREE.Vector3(camera.position[0], camera.position[1], camera.position[2]);
+    const target = new THREE.Vector3(camera.target[0], camera.target[1], camera.target[2]);
+    const distance = position.distanceTo(target);
+    const depth = clamp(distance * 0.16, 0.35, 1.15);
+    const near = Math.max(0.02, depth * 0.08);
+    const dummy = new THREE.Object3D();
+    dummy.position.copy(position);
+    dummy.lookAt(target);
+    return { position, quaternion: dummy.quaternion.clone(), near, far: near + depth };
+  }, [camera.position[0], camera.position[1], camera.position[2], camera.target[0], camera.target[1], camera.target[2]]);
+  const color = theme === 'light'
+    ? selected ? '#B45309' : '#3B5FA8'
+    : selected ? '#FFFFFF' : '#8CA8FF';
   const helper = useMemo(() => {
-    const cam = new THREE.PerspectiveCamera(camera.fov, 16 / 9, 0.1, 40);
-    cam.position.set(camera.position[0], camera.position[1], camera.position[2]);
-    cam.lookAt(camera.target[0], camera.target[1], camera.target[2]);
+    const cam = new THREE.PerspectiveCamera(camera.fov, 16 / 9, pose.near, pose.far);
+    cam.position.copy(pose.position);
+    cam.quaternion.copy(pose.quaternion);
     cam.updateMatrixWorld(true);
-    return new THREE.CameraHelper(cam);
-  }, [camera.position[0], camera.position[1], camera.position[2], camera.target[0], camera.target[1], camera.target[2], camera.fov]);
+    const next = new THREE.CameraHelper(cam);
+    const tint = new THREE.Color(color);
+    next.setColors(tint, tint, tint, tint, tint);
+    return next;
+  }, [camera.fov, pose, color]);
   useEffect(() => () => {
     helper.geometry.dispose();
     const material = helper.material as THREE.Material | THREE.Material[];
     if (Array.isArray(material)) material.forEach((item) => item.dispose());
     else material.dispose();
   }, [helper]);
-  return <primitive object={helper} />;
+  return (
+    <>
+      <primitive object={helper} />
+      <group position={pose.position} quaternion={pose.quaternion}>
+        <mesh
+          position={[0, 0, 0.12]}
+          onClick={(event) => {
+            event.stopPropagation();
+            onSelect();
+          }}
+          onPointerOver={(event) => {
+            event.stopPropagation();
+            document.body.style.cursor = 'pointer';
+          }}
+          onPointerOut={() => {
+            document.body.style.cursor = '';
+          }}
+        >
+          <boxGeometry args={[0.34, 0.24, 0.22]} />
+          <meshBasicMaterial color={color} wireframe toneMapped={false} depthWrite={false} />
+        </mesh>
+      </group>
+    </>
+  );
 }
 
 function SceneBridge({ apiRef }: { apiRef: RefObject<SceneApi | null> }) {
@@ -296,10 +349,13 @@ interface SceneContentProps {
   frameSignal: number;
   camera: CameraSettings;
   cameraView: boolean;
+  showCamera: boolean;
+  cameraSelected: boolean;
   rootRef: RefObject<THREE.Group | null>;
   controlsRef: RefObject<OrbitControlsImpl | null>;
   apiRef: RefObject<SceneApi | null>;
   onSelect: ViewportProps['onSelect'];
+  onSelectCamera: ViewportProps['onSelectCamera'];
   onLiveTransform: ViewportProps['onLiveTransform'];
   onDragStart: ViewportProps['onDragStart'];
   onDragEnd: ViewportProps['onDragEnd'];
@@ -315,10 +371,13 @@ function SceneContent({
   frameSignal,
   camera,
   cameraView,
+  showCamera,
+  cameraSelected,
   rootRef,
   controlsRef,
   apiRef,
   onSelect,
+  onSelectCamera,
   onLiveTransform,
   onDragStart,
   onDragEnd,
@@ -415,7 +474,9 @@ function SceneContent({
         ))}
       </group>
 
-      {!cameraView && <RenderCameraHelper camera={camera} />}
+      {!cameraView && showCamera && (
+        <RenderCameraHelper camera={camera} selected={cameraSelected} theme={theme} onSelect={onSelectCamera} />
+      )}
 
       <SelectionGizmo
         selectedId={selectedId}
@@ -434,7 +495,7 @@ function SceneContent({
 }
 
 export const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
-  { objects, selectedId, tool, renderMode, theme, showGrid, frameSignal, camera, cameraView, onSelect, onLiveTransform, onDragStart, onDragEnd },
+  { objects, selectedId, tool, renderMode, theme, showGrid, frameSignal, camera, cameraView, showCamera, cameraSelected, onSelect, onSelectCamera, onLiveTransform, onDragStart, onDragEnd },
   ref,
 ) {
   const rootRef = useRef<THREE.Group>(null);
@@ -564,10 +625,13 @@ export const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewp
         frameSignal={frameSignal}
         camera={camera}
         cameraView={cameraView}
+        showCamera={showCamera}
+        cameraSelected={cameraSelected}
         rootRef={rootRef}
         controlsRef={controlsRef}
         apiRef={apiRef}
         onSelect={onSelect}
+        onSelectCamera={onSelectCamera}
         onLiveTransform={onLiveTransform}
         onDragStart={onDragStart}
         onDragEnd={onDragEnd}

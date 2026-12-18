@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Boxes, Copy, Plus, Trash2 } from 'lucide-react';
+import { Boxes, Camera, Copy, Plus, Trash2 } from 'lucide-react';
 import type { ObjectDraft, SceneObject, ShapeKind, Vec3 } from '../scene/types';
 import { clamp, round } from '../scene/utils';
 import { ShapeGlyph } from './ShapeGlyph';
@@ -235,9 +235,13 @@ interface SidebarProps {
   objects: SceneObject[];
   selectedId: string | null;
   selectedObject: SceneObject | null;
+  cameraSelected: boolean;
+  showCamera: boolean;
   disabled: boolean;
   open: boolean;
   onSelect: (id: string) => void;
+  onSelectCamera: () => void;
+  onDeleteCamera: () => void;
   onAddShape: (shape: ShapeKind) => void;
   onDelete: (id: string) => void;
   onDuplicate: (id: string) => void;
@@ -248,9 +252,13 @@ export function Sidebar({
   objects,
   selectedId,
   selectedObject,
+  cameraSelected,
+  showCamera,
   disabled,
   open,
   onSelect,
+  onSelectCamera,
+  onDeleteCamera,
   onAddShape,
   onDelete,
   onDuplicate,
@@ -264,7 +272,7 @@ export function Sidebar({
           <span className="count-pill">{objects.length}</span>
         </div>
 
-        {objects.length === 0 ? (
+        {objects.length === 0 && !showCamera ? (
           <div className="outliner-empty">
             <span className="empty-badge"><Boxes size={20} /></span>
             <p>No parts yet.</p>
@@ -272,6 +280,30 @@ export function Sidebar({
           </div>
         ) : (
           <div className="object-list" role="list">
+            {showCamera && (
+              <div className={`object-row camera-row ${cameraSelected ? 'is-selected' : ''}`} role="listitem">
+                <button
+                  type="button"
+                  className="object-select"
+                  onClick={onSelectCamera}
+                  aria-pressed={cameraSelected}
+                  title="Render camera"
+                >
+                  <span className="object-glyph"><Camera size={15} /></span>
+                  <span className="object-name">Render camera</span>
+                </button>
+                <button
+                  type="button"
+                  className="row-delete"
+                  disabled={disabled}
+                  onClick={onDeleteCamera}
+                  aria-label="Delete camera"
+                  title="Delete camera"
+                >
+                  <Trash2 size={13} />
+                </button>
+              </div>
+            )}
             {objects.map((obj) => {
               const selected = obj.id === selectedId;
               return (

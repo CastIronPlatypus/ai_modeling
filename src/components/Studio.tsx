@@ -245,6 +245,8 @@ export function Studio({ user, initialWorkspace, onLogout }: StudioProps) {
   const [activeFrame, setActiveFrame] = useState(0);
   const [playing, setPlaying] = useState(false);
   const [cameraView, setCameraView] = useState(false);
+  const [showCamera, setShowCamera] = useState(() => initialModel?.showCamera !== false);
+  const [cameraSelected, setCameraSelected] = useState(false);
   const [resolvedTheme, setResolvedTheme] = useState<ResolvedTheme>(() => resolveTheme(initialWorkspace.theme));
   const [view, setView] = useState<'studio' | 'gallery'>(() => (initialModel ? 'studio' : 'gallery'));
   const [panelWidths, setPanelWidths] = useState(readStoredPanelWidths);
@@ -264,6 +266,10 @@ export function Studio({ user, initialWorkspace, onLogout }: StudioProps) {
   sceneRef.current = scene;
   const selectedRef = useRef(selectedId);
   selectedRef.current = selectedId;
+  const cameraSelectedRef = useRef(cameraSelected);
+  cameraSelectedRef.current = cameraSelected;
+  const showCameraRef = useRef(showCamera);
+  showCameraRef.current = showCamera;
   const messagesRef = useRef(messages);
   messagesRef.current = messages;
   const cameraRef = useRef(camera);
@@ -305,16 +311,17 @@ export function Studio({ user, initialWorkspace, onLogout }: StudioProps) {
     setWorkspace((prev) => {
       const active = prev.models.find((model) => model.id === prev.activeModelId);
       if (!active) return prev;
-      if (active.name === projectName && active.scene === scene && active.messages === (messages as StoredMessage[]) && active.camera === camera && active.animation === animation) return prev;
+      if (active.name === projectName && active.scene === scene && active.messages === (messages as StoredMessage[]) && active.camera === camera && active.animation === animation && active.showCamera === showCamera) return prev;
       return updateModel(prev, prev.activeModelId, {
         name: projectName,
         scene,
         messages: messages as StoredMessage[],
         camera,
         animation,
+        showCamera,
       });
     });
-  }, [scene, projectName, messages, camera, animation]);
+  }, [scene, projectName, messages, camera, animation, showCamera]);
 
   // Merge the live studio state into the workspace. Returns the current workspace when nothing changed.
   const commitLive = useCallback((): PublicWorkspace => {
@@ -322,7 +329,7 @@ export function Studio({ user, initialWorkspace, onLogout }: StudioProps) {
     const activeId = current.activeModelId;
     const model = current.models.find((item) => item.id === activeId);
     if (!model) return current;
-    if (model.name === projectNameRef.current && model.scene === sceneRef.current && model.messages === messagesRef.current && model.camera === cameraRef.current && model.animation === animationRef.current) {
+    if (model.name === projectNameRef.current && model.scene === sceneRef.current && model.messages === messagesRef.current && model.camera === cameraRef.current && model.animation === animationRef.current && model.showCamera === showCameraRef.current) {
       return current;
     }
     const next = updateModel(current, activeId, {
@@ -331,6 +338,7 @@ export function Studio({ user, initialWorkspace, onLogout }: StudioProps) {
       messages: messagesRef.current as StoredMessage[],
       camera: cameraRef.current,
       animation: animationRef.current,
+      showCamera: showCameraRef.current,
     });
     workspaceRef.current = next;
     setWorkspace(next);
@@ -561,7 +569,14 @@ export function Studio({ user, initialWorkspace, onLogout }: StudioProps) {
 
   const handleSelect = useCallback((id: string | null) => {
     setSelectedId(id);
+    setCameraSelected(false);
     if (id && window.matchMedia('(max-width: 1040px)').matches) setSceneOpen(false);
+  }, []);
+
+  const handleSelectCamera = useCallback(() => {
+    if (thinkingRef.current) return;
+    setSelectedId(null);
+    setCameraSelected(true);
   }, []);
 
   const handleAddShape = useCallback((shape: ShapeKind) => {
@@ -582,6 +597,19 @@ export function Studio({ user, initialWorkspace, onLogout }: StudioProps) {
     commitEdit(sceneRef.current.filter((o) => o.id !== id));
     setSelectedId((current) => (current === id ? null : current));
   }, [commitEdit]);
+
+  const handleDeleteCamera = useCallback(() => {
+    if (thinkingRef.current) return;
+    showCameraRef.current = false;
+    setShowCamera(false);
+    setCameraSelected(false);
+    showToast('Camera deleted. Use Show camera in the Camera panel to restore it.');
+  }, [showToast]);
+
+  const handleShowCamera = useCallback(() => {
+    showCameraRef.current = true;
+    setShowCamera(true);
+  }, []);
 
   const handleDuplicateObject = useCallback((id: string) => {
     if (thinkingRef.current) return;
@@ -623,6 +651,10 @@ export function Studio({ user, initialWorkspace, onLogout }: StudioProps) {
     setActiveFrame(0);
     setPlaying(false);
     setCameraView(false);
+    const show = model.showCamera !== false;
+    showCameraRef.current = show;
+    setShowCamera(show);
+    setCameraSelected(false);
     pastRef.current = [];
     futureRef.current = [];
     dragStartRef.current = null;
@@ -649,6 +681,9 @@ export function Studio({ user, initialWorkspace, onLogout }: StudioProps) {
     setActiveFrame(0);
     setPlaying(false);
     setCameraView(false);
+    showCameraRef.current = true;
+    setShowCamera(true);
+    setCameraSelected(false);
     pastRef.current = [];
     futureRef.current = [];
     dragStartRef.current = null;
@@ -948,6 +983,7 @@ export function Studio({ user, initialWorkspace, onLogout }: StudioProps) {
           setAnimation(event.animation);
         }
         setSelectedId(event.selectedId);
+        setCameraSelected(false);
         setMessages((prev) => [
           ...prev,
           {
@@ -1106,19 +1142,25 @@ export function Studio({ user, initialWorkspace, onLogout }: StudioProps) {
       }
       if (event.key === 'Escape') {
         setSelectedId(null);
+        setCameraSelected(false);
         setTool('select');
         setSceneOpen(false);
         setChatOpen(false);
         return;
       }
-      if ((event.key === 'Delete' || event.key === 'Backspace') && selectedRef.current && !thinkingRef.current) {
-        event.preventDefault();
-        handleDeleteObject(selectedRef.current);
+      if ((event.key === 'Delete' || event.key === 'Backspace') && !thinkingRef.current) {
+        if (cameraSelectedRef.current) {
+          event.preventDefault();
+          handleDeleteCamera();
+        } else if (selectedRef.current) {
+          event.preventDefault();
+          handleDeleteObject(selectedRef.current);
+        }
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [accountModalOpen, view, handleDeleteObject, redo, undo]);
+  }, [accountModalOpen, view, handleDeleteCamera, handleDeleteObject, redo, undo]);
 
   const beginPanelResize = useCallback((side: PanelSide, event: ReactPointerEvent<HTMLDivElement>) => {
     if (event.button !== 0) return;
@@ -1228,6 +1270,10 @@ export function Studio({ user, initialWorkspace, onLogout }: StudioProps) {
             disabled={thinking}
             open={sceneOpen}
             onSelect={handleSelect}
+            cameraSelected={cameraSelected}
+            showCamera={showCamera}
+            onSelectCamera={handleSelectCamera}
+            onDeleteCamera={handleDeleteCamera}
             onAddShape={handleAddShape}
             onDelete={handleDeleteObject}
             onDuplicate={handleDuplicateObject}
@@ -1257,7 +1303,10 @@ export function Studio({ user, initialWorkspace, onLogout }: StudioProps) {
               frameSignal={frameSignal}
               camera={displayCamera}
               cameraView={cameraView}
+              showCamera={showCamera}
+              cameraSelected={cameraSelected}
               onSelect={handleSelect}
+              onSelectCamera={handleSelectCamera}
               onLiveTransform={handleLiveTransform}
               onDragStart={handleDragStart}
               onDragEnd={handleDragEnd}
@@ -1303,6 +1352,7 @@ export function Studio({ user, initialWorkspace, onLogout }: StudioProps) {
               activeFrame={activeFrame}
               playing={playing}
               cameraView={cameraView}
+              showCamera={showCamera}
               disabled={thinking}
               onCameraChange={handleCameraChange}
               onFrameChange={(frame) => setActiveFrame(Math.max(0, Math.min(animation.duration, Math.round(frame))))}
@@ -1315,6 +1365,7 @@ export function Studio({ user, initialWorkspace, onLogout }: StudioProps) {
               onRender={() => { void handleRenderFrame(); }}
               onScreenshot={() => { void handleScreenshot(); }}
               onClearAnimation={handleClearAnimation}
+              onShowCamera={handleShowCamera}
             />
 
             <div className="viewport-viewbar" role="toolbar" aria-label="View options">

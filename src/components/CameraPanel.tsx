@@ -8,6 +8,7 @@ interface CameraPanelProps {
   activeFrame: number;
   playing: boolean;
   cameraView: boolean;
+  showCamera: boolean;
   disabled: boolean;
   onCameraChange: (patch: { position?: Vec3; target?: Vec3; fov?: number }) => void;
   onFrameChange: (frame: number) => void;
@@ -16,6 +17,7 @@ interface CameraPanelProps {
   onAddKeyframe: () => void;
   onDeleteKeyframe: () => void;
   onToggleCameraView: () => void;
+  onShowCamera: () => void;
   onSetFromView: () => void;
   onRender: () => void;
   onScreenshot: () => void;
@@ -104,6 +106,7 @@ export function CameraPanel({
   activeFrame,
   playing,
   cameraView,
+  showCamera,
   disabled,
   onCameraChange,
   onFrameChange,
@@ -112,6 +115,7 @@ export function CameraPanel({
   onAddKeyframe,
   onDeleteKeyframe,
   onToggleCameraView,
+  onShowCamera,
   onSetFromView,
   onRender,
   onScreenshot,
@@ -128,6 +132,11 @@ export function CameraPanel({
           <button type="button" className={`camera-btn ${cameraView ? 'is-active' : ''}`} onClick={onToggleCameraView} disabled={disabled} title="Look through the render camera">
             <Eye size={13} /> View
           </button>
+          {!showCamera && (
+            <button type="button" className="camera-btn" onClick={onShowCamera} disabled={disabled} title="Show the render camera wireframe in the viewport">
+              <Eye size={13} /> Show camera
+            </button>
+          )}
           <button type="button" className="camera-btn" onClick={onSetFromView} disabled={disabled} title="Copy the viewport camera into the render camera">
             Set from view
           </button>

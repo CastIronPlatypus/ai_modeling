@@ -886,6 +886,10 @@ body.is-resizing-panels {
   background: var(--danger-bg-soft);
 }
 
+.camera-row .row-delete {
+  opacity: 0.55;
+}
+
 .outliner-empty {
   display: flex;
   flex-direction: column;
