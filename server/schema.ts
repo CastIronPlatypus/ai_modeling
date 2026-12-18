@@ -1,0 +1,34 @@
+import { z } from 'zod';
+import { SHAPES } from '../src/scene/types';
+
+const Vec3Schema = z.tuple([z.number(), z.number(), z.number()]);
+const ColorSchema = z.string().regex(/^#[0-9a-fA-F]{6}$/);
+
+const DraftSchema = z.object({
+  name: z.string().min(1).max(60),
+  shape: z.enum(SHAPES),
+  position: Vec3Schema,
+  rotation: Vec3Schema,
+  scale: Vec3Schema,
+  color: ColorSchema,
+  roughness: z.number().min(0).max(1),
+  metalness: z.number().min(0).max(1),
+  opacity: z.number().min(0.05).max(1),
+  emissive: z.number().min(0).max(1),
+});
+
+const OperationSchema = z.object({
+  type: z.enum(['clear', 'add', 'update', 'delete']),
+  /** Full object for "add". */
+  object: DraftSchema.optional(),
+  /** Target id for "update" and "delete". */
+  id: z.string().optional(),
+  /** Only the changed fields for "update". */
+  patch: DraftSchema.partial().optional(),
+});
+
+export const AiResultSchema = z.object({
+  reply: z.string(),
+  operations: z.array(OperationSchema).max(70),
+  suggestions: z.array(z.string()).max(4),
+});
