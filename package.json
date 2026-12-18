@@ -6,13 +6,15 @@
     "dev": "vite --host 127.0.0.1",
     "build": "tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit",
-    "start": "bun run server.ts"
+    "start": "bun run server.ts",
+    "mcp": "bun run mcp/server.ts"
   },
   "dependencies": {
     "@ai-sdk/anthropic": "^4.0.125",
     "@ai-sdk/openai": "^4.0.140",
     "@fontsource-variable/jetbrains-mono": "^5.3.1",
     "@fontsource-variable/manrope": "^5.3.2",
+    "@modelcontextprotocol/sdk": "^1.32.3",
     "@react-three/drei": "^10.7.9",
     "@react-three/fiber": "^9.8.2",
     "ai": "^7.1.14",

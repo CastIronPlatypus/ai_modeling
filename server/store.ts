@@ -22,6 +22,21 @@ const MIN_KEY = 10;
 const MAX_KEY = 400;
 const KEY_PROVIDERS: KeyProviderId[] = ['openai', 'anthropic', 'openrouter', 'custom'];
 
+export interface ApiTokenRecord {
+  id: string;
+  name: string;
+  tokenHash: string;
+  createdAt: string;
+  lastUsedAt?: string;
+}
+
+export interface ApiTokenSummary {
+  id: string;
+  name: string;
+  createdAt: string;
+  lastUsedAt?: string;
+}
+
 export interface UserRecord {
   id: string;
   username: string;
@@ -31,6 +46,7 @@ export interface UserRecord {
   createdAt: string;
   keys: Record<KeyProviderId, string>;
   workspace: Workspace;
+  tokens: ApiTokenRecord[];
 }
 
 interface SessionRecord {
@@ -70,6 +86,9 @@ function loadDatabase(): Database {
           custom: typeof storedKeys.custom === 'string' ? storedKeys.custom : '',
         };
         user.workspace = sanitizeWorkspace(user.workspace);
+        user.tokens = Array.isArray(user.tokens)
+          ? user.tokens.filter((token): token is ApiTokenRecord => Boolean(token && typeof token === 'object' && typeof token.id === 'string' && typeof token.tokenHash === 'string' && typeof token.name === 'string')).slice(0, 20)
+          : [];
       }
       database = { users, sessions: Array.isArray(parsed.sessions) ? parsed.sessions : [] };
     } else {
@@ -175,14 +194,77 @@ export function clearSessionCookie(): string {
   return `${SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`;
 }
 
+function bearerToken(request: Request): string | null {
+  const header = request.headers.get('authorization');
+  if (!header) return null;
+  const match = header.match(/^Bearer\s+(.+)$/i);
+  return match?.[1]?.trim() || null;
+}
+
 export function getUserFromRequest(request: Request): UserRecord | null {
+  const data = loadDatabase();
+  const bearer = bearerToken(request);
+  if (bearer) {
+    const tokenHash = hashToken(bearer);
+    const user = data.users.find((item) => (item.tokens ?? []).some((token) => safeEqualHex(token.tokenHash, tokenHash)));
+    if (!user) return null;
+    const record = (user.tokens ?? []).find((token) => safeEqualHex(token.tokenHash, tokenHash));
+    if (record) {
+      const last = record.lastUsedAt ? Date.parse(record.lastUsedAt) : 0;
+      if (Date.now() - last > 60_000) {
+        record.lastUsedAt = new Date().toISOString();
+        persist();
+      }
+    }
+    return user;
+  }
   const token = readSessionToken(request);
   if (!token) return null;
-  const data = loadDatabase();
   const tokenHash = hashToken(token);
   const session = data.sessions.find((item) => safeEqualHex(item.tokenHash, tokenHash) && item.expiresAt > Date.now());
   if (!session) return null;
   return data.users.find((user) => user.id === session.userId) ?? null;
+}
+
+function tokenSummary(token: ApiTokenRecord): ApiTokenSummary {
+  return { id: token.id, name: token.name, createdAt: token.createdAt, ...(token.lastUsedAt ? { lastUsedAt: token.lastUsedAt } : {}) };
+}
+
+export function publicTokens(user: UserRecord): ApiTokenSummary[] {
+  return (user.tokens ?? []).map(tokenSummary);
+}
+
+export function createApiToken(user: UserRecord, nameRaw: unknown): { ok: true; token: string; summary: ApiTokenSummary } | Failure {
+  const name = (typeof nameRaw === 'string' ? nameRaw.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 60) : '') || 'MCP token';
+  const tokens = user.tokens ?? [];
+  if (tokens.length >= 10) return fail(400, 'You can have at most 10 access tokens.');
+  const token = `forma_${randomBytes(24).toString('base64url')}`;
+  const record: ApiTokenRecord = {
+    id: randomUUID(),
+    name,
+    tokenHash: hashToken(token),
+    createdAt: new Date().toISOString(),
+  };
+  user.tokens = [...tokens, record];
+  persist();
+  return { ok: true, token, summary: tokenSummary(record) };
+}
+
+export function revokeApiToken(user: UserRecord, idRaw: unknown): { ok: true; tokens: ApiTokenSummary[] } | Failure {
+  if (typeof idRaw !== 'string' || !idRaw) return fail(400, 'Token id is required.');
+  const tokens = user.tokens ?? [];
+  let index = -1;
+  for (let i = 0; i < tokens.length; i += 1) {
+    const entry = tokens[i];
+    if (entry && entry.id === idRaw) { // ubs:ignore -- public token IDs, not secret values
+      index = i;
+      break;
+    }
+  }
+  if (index < 0) return fail(404, 'Token not found.');
+  user.tokens = tokens.filter((_, tokenIndex) => tokenIndex !== index);
+  persist();
+  return { ok: true, tokens: publicTokens(user) };
 }
 
 function publicUser(user: UserRecord): PublicUser {
@@ -243,6 +325,7 @@ export function signUp(
     createdAt: new Date().toISOString(),
     keys: { openai: '', anthropic: '', openrouter: '', custom: '' },
     workspace: createStarterWorkspace(),
+    tokens: [],
   };
   data.users.push(user);
   pruneSessions(data);

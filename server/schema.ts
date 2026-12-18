@@ -104,6 +104,40 @@ const OperationSchema = z.discriminatedUnion('type', [
     taper: z.number().min(0.1).max(4).optional(),
     bend: z.number().min(-360).max(360).optional(),
   }),
+  /** Move the user's viewport camera. */
+  z.object({
+    type: z.literal('viewport'),
+    position: Vec3Schema.optional(),
+    target: Vec3Schema.optional(),
+    fov: z.number().min(10).max(100).optional(),
+  }),
+  /** Capture the current viewport as an image and attach it to the chat. */
+  z.object({ type: z.literal('screenshot'), name: z.string().max(60).optional() }),
+  /** Render from the scene camera at an optional frame. */
+  z.object({ type: z.literal('render'), frame: z.number().min(0).max(3600).optional(), name: z.string().max(60).optional() }),
+  /** Set the scene render camera. */
+  z.object({
+    type: z.literal('camera'),
+    position: Vec3Schema.optional(),
+    target: Vec3Schema.optional(),
+    fov: z.number().min(10).max(100).optional(),
+  }),
+  /** Insert or replace a camera keyframe on the timeline. */
+  z.object({
+    type: z.literal('camera_keyframe'),
+    frame: z.number().min(0).max(3600),
+    position: Vec3Schema.optional(),
+    target: Vec3Schema.optional(),
+    fov: z.number().min(10).max(100).optional(),
+    easing: z.enum(['linear', 'smooth']).optional(),
+  }),
+  /** Change timeline fps or duration, or clear all keyframes. */
+  z.object({
+    type: z.literal('animation'),
+    fps: z.number().min(1).max(60).optional(),
+    duration: z.number().min(1).max(3600).optional(),
+    clear: z.boolean().optional(),
+  }),
 ]);
 
 export const AiResultSchema = z.object({

@@ -16,6 +16,7 @@ import {
   Sun,
 } from 'lucide-react';
 import { AccountModal } from './AccountModal';
+import { CameraPanel } from './CameraPanel';
 import { Copilot, type UiMessage } from './Copilot';
 import { Gallery } from './Gallery';
 import { Sidebar } from './Sidebar';
@@ -40,8 +41,19 @@ import { downloadBlob, slugify } from '../lib/download';
 import { exportOBJ, exportSTL, exportUSDA } from '../lib/exporters';
 import type { ResolvedTheme, ThemePref } from '../lib/theme';
 import { applyTheme, resolveTheme, watchSystemTheme } from '../lib/theme';
+import {
+  DEFAULT_ANIMATION,
+  DEFAULT_CAMERA,
+  applyAnimationPatch,
+  applyCameraPatch,
+  cameraAtFrame,
+  upsertKeyframe,
+} from '../scene/camera';
 import type {
   AiProviderPref,
+  CameraAnimation,
+  CameraSettings,
+  ChatAttachment,
   ChatResponse,
   ChatStreamEvent,
   ChatTurn,
@@ -228,6 +240,11 @@ export function Studio({ user, initialWorkspace, onLogout }: StudioProps) {
   const [frameSignal, setFrameSignal] = useState(0);
   const [projectName, setProjectName] = useState(initialModel?.name ?? 'Untitled model');
   const [messages, setMessages] = useState<UiMessage[]>(() => (initialModel?.messages ?? []) as UiMessage[]);
+  const [camera, setCamera] = useState<CameraSettings>(() => initialModel?.camera ?? { ...DEFAULT_CAMERA, position: [...DEFAULT_CAMERA.position], target: [...DEFAULT_CAMERA.target] });
+  const [animation, setAnimation] = useState<CameraAnimation>(() => initialModel?.animation ?? { ...DEFAULT_ANIMATION, keyframes: [] });
+  const [activeFrame, setActiveFrame] = useState(0);
+  const [playing, setPlaying] = useState(false);
+  const [cameraView, setCameraView] = useState(false);
   const [resolvedTheme, setResolvedTheme] = useState<ResolvedTheme>(() => resolveTheme(initialWorkspace.theme));
   const [view, setView] = useState<'studio' | 'gallery'>(() => (initialModel ? 'studio' : 'gallery'));
   const [panelWidths, setPanelWidths] = useState(readStoredPanelWidths);
@@ -249,6 +266,12 @@ export function Studio({ user, initialWorkspace, onLogout }: StudioProps) {
   selectedRef.current = selectedId;
   const messagesRef = useRef(messages);
   messagesRef.current = messages;
+  const cameraRef = useRef(camera);
+  cameraRef.current = camera;
+  const animationRef = useRef(animation);
+  animationRef.current = animation;
+  const activeFrameRef = useRef(activeFrame);
+  activeFrameRef.current = activeFrame;
   const workspaceRef = useRef(workspace);
   workspaceRef.current = workspace;
   const projectNameRef = useRef(projectName);
@@ -282,14 +305,16 @@ export function Studio({ user, initialWorkspace, onLogout }: StudioProps) {
     setWorkspace((prev) => {
       const active = prev.models.find((model) => model.id === prev.activeModelId);
       if (!active) return prev;
-      if (active.name === projectName && active.scene === scene && active.messages === (messages as StoredMessage[])) return prev;
+      if (active.name === projectName && active.scene === scene && active.messages === (messages as StoredMessage[]) && active.camera === camera && active.animation === animation) return prev;
       return updateModel(prev, prev.activeModelId, {
         name: projectName,
         scene,
         messages: messages as StoredMessage[],
+        camera,
+        animation,
       });
     });
-  }, [scene, projectName, messages]);
+  }, [scene, projectName, messages, camera, animation]);
 
   // Merge the live studio state into the workspace. Returns the current workspace when nothing changed.
   const commitLive = useCallback((): PublicWorkspace => {
@@ -297,13 +322,15 @@ export function Studio({ user, initialWorkspace, onLogout }: StudioProps) {
     const activeId = current.activeModelId;
     const model = current.models.find((item) => item.id === activeId);
     if (!model) return current;
-    if (model.name === projectNameRef.current && model.scene === sceneRef.current && model.messages === messagesRef.current) {
+    if (model.name === projectNameRef.current && model.scene === sceneRef.current && model.messages === messagesRef.current && model.camera === cameraRef.current && model.animation === animationRef.current) {
       return current;
     }
     const next = updateModel(current, activeId, {
       name: projectNameRef.current,
       scene: sceneRef.current,
       messages: messagesRef.current as StoredMessage[],
+      camera: cameraRef.current,
+      animation: animationRef.current,
     });
     workspaceRef.current = next;
     setWorkspace(next);
@@ -588,6 +615,14 @@ export function Studio({ user, initialWorkspace, onLogout }: StudioProps) {
     setProjectName(model.name);
     messagesRef.current = model.messages as UiMessage[];
     setMessages(model.messages as UiMessage[]);
+    cameraRef.current = model.camera;
+    setCamera(model.camera);
+    animationRef.current = model.animation;
+    setAnimation(model.animation);
+    activeFrameRef.current = 0;
+    setActiveFrame(0);
+    setPlaying(false);
+    setCameraView(false);
     pastRef.current = [];
     futureRef.current = [];
     dragStartRef.current = null;
@@ -604,6 +639,16 @@ export function Studio({ user, initialWorkspace, onLogout }: StudioProps) {
     setProjectName('Untitled model');
     messagesRef.current = [];
     setMessages([]);
+    const resetCamera = { ...DEFAULT_CAMERA, position: [...DEFAULT_CAMERA.position] as Vec3, target: [...DEFAULT_CAMERA.target] as Vec3 };
+    const resetAnimation = { ...DEFAULT_ANIMATION, keyframes: [] };
+    cameraRef.current = resetCamera;
+    setCamera(resetCamera);
+    animationRef.current = resetAnimation;
+    setAnimation(resetAnimation);
+    activeFrameRef.current = 0;
+    setActiveFrame(0);
+    setPlaying(false);
+    setCameraView(false);
     pastRef.current = [];
     futureRef.current = [];
     dragStartRef.current = null;
@@ -726,13 +771,116 @@ export function Studio({ user, initialWorkspace, onLogout }: StudioProps) {
     await onLogout();
   }, [commitLive, onLogout]);
 
-  const sendMessage = useCallback(async (text: string) => {
+  const displayCamera = useMemo(() => cameraAtFrame(animation, activeFrame, camera), [animation, activeFrame, camera]);
+
+  useEffect(() => {
+    if (!playing) return;
+    if (animation.keyframes.length < 2) {
+      setPlaying(false);
+      return;
+    }
+    let raf = 0;
+    let last = performance.now();
+    let acc = 0;
+    const tick = (now: number) => {
+      const dt = Math.min(0.25, (now - last) / 1000);
+      last = now;
+      acc += dt * animation.fps;
+      if (acc >= 1) {
+        const steps = Math.floor(acc);
+        acc -= steps;
+        setActiveFrame((frame) => (frame + steps) % (animation.duration + 1));
+      }
+      raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [playing, animation.fps, animation.duration, animation.keyframes.length]);
+
+  const handleCameraChange = useCallback((patch: { position?: Vec3; target?: Vec3; fov?: number }) => {
+    const next = applyCameraPatch(cameraRef.current, patch);
+    cameraRef.current = next;
+    setCamera(next);
+    if (animationRef.current.keyframes.length > 0) {
+      const nextAnimation = upsertKeyframe(animationRef.current, { frame: activeFrameRef.current, ...patch }, next);
+      animationRef.current = nextAnimation;
+      setAnimation(nextAnimation);
+    }
+  }, []);
+
+  const handleAnimationSettings = useCallback((patch: { fps?: number; duration?: number }) => {
+    const next = applyAnimationPatch(animationRef.current, patch);
+    animationRef.current = next;
+    setAnimation(next);
+    const frame = Math.min(activeFrameRef.current, next.duration);
+    activeFrameRef.current = frame;
+    setActiveFrame(frame);
+  }, []);
+
+  const handleAddKeyframe = useCallback(() => {
+    const pose = cameraAtFrame(animationRef.current, activeFrameRef.current, cameraRef.current);
+    const next = upsertKeyframe(animationRef.current, { frame: activeFrameRef.current, position: pose.position, target: pose.target, fov: pose.fov }, cameraRef.current);
+    animationRef.current = next;
+    setAnimation(next);
+  }, []);
+
+  const handleDeleteKeyframe = useCallback(() => {
+    const frame = activeFrameRef.current;
+    const next = { ...animationRef.current, keyframes: animationRef.current.keyframes.filter((key) => key.frame !== frame) };
+    animationRef.current = next;
+    setAnimation(next);
+  }, []);
+
+  const handleClearAnimation = useCallback(() => {
+    const next = applyAnimationPatch(animationRef.current, { clear: true });
+    animationRef.current = next;
+    setAnimation(next);
+    setPlaying(false);
+  }, []);
+
+  const handleSetFromView = useCallback(() => {
+    const view = viewportRef.current?.getViewCamera();
+    if (view) handleCameraChange(view);
+  }, [handleCameraChange]);
+
+  const handleRenderFrame = useCallback(async () => {
+    try {
+      const pose = cameraAtFrame(animationRef.current, activeFrameRef.current, cameraRef.current);
+      await viewportRef.current?.renderCamera(pose, `${slugify(projectNameRef.current)}-frame-${activeFrameRef.current}.png`);
+      showToast('Camera render downloaded.');
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : 'Could not render the camera.');
+    }
+  }, [showToast]);
+
+  const handleScreenshot = useCallback(async () => {
+    try {
+      const shot = await viewportRef.current?.captureScreenshot();
+      if (!shot) throw new Error('Viewport is not ready.');
+      const blob = await (await fetch(shot.dataUrl)).blob();
+      downloadBlob(blob, `${slugify(projectNameRef.current)}-screenshot.png`);
+      showToast('Screenshot downloaded.');
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : 'Could not take a screenshot.');
+    }
+  }, [showToast]);
+
+  const sendMessage = useCallback(async (text: string, attachments?: ChatAttachment[]) => {
     const clean = text.trim();
     if (!clean || thinkingRef.current) return;
-    const userMessage: UiMessage = { id: newId('msg'), role: 'user', content: clean };
+    const userMessage: UiMessage = {
+      id: newId('msg'),
+      role: 'user',
+      content: clean,
+      ...(attachments && attachments.length > 0 ? { attachments } : {}),
+    };
     const history: ChatTurn[] = [...messagesRef.current, userMessage]
       .filter((m) => m.id !== 'greeting')
-      .map((m) => ({ role: m.role, content: m.content }));
+      .map((m) => ({
+        role: m.role,
+        content: m.content,
+        ...(m.attachments && m.attachments.length > 0 ? { attachments: m.attachments } : {}),
+      }));
     setMessages((prev) => [...prev, userMessage]);
     setThinking(true);
     thinkingRef.current = true;
@@ -742,7 +890,14 @@ export function Studio({ user, initialWorkspace, onLogout }: StudioProps) {
       const res = await fetch('/api/chat', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ messages: history, scene: sceneRef.current, selectedId: selectedRef.current, aiProvider: workspaceRef.current.aiProvider }),
+        body: JSON.stringify({
+          messages: history,
+          scene: sceneRef.current,
+          selectedId: selectedRef.current,
+          aiProvider: workspaceRef.current.aiProvider,
+          camera: cameraRef.current,
+          animation: animationRef.current,
+        }),
       });
       if (!res.ok) {
         let detail = 'The studio server refused the request.';
@@ -756,11 +911,42 @@ export function Studio({ user, initialWorkspace, onLogout }: StudioProps) {
       }
       let receivedStep = false;
       let renamed = false;
-      const handleEvent = (event: ChatStreamEvent) => {
+      const handleEvent = async (event: ChatStreamEvent) => {
         if (event.type === 'error') throw new Error(event.error);
+        if (event.type === 'tool_request') {
+          let result: unknown = { ok: false };
+          try {
+            if (event.tool === 'viewport') {
+              viewportRef.current?.setViewCamera(event.args as { position?: Vec3; target?: Vec3; fov?: number });
+              result = { ok: true, camera: viewportRef.current?.getViewCamera() };
+            } else if (event.tool === 'screenshot') {
+              result = await viewportRef.current?.captureScreenshot();
+            } else if (event.tool === 'render') {
+              const frameArg = typeof event.args.frame === 'number' ? event.args.frame : activeFrameRef.current;
+              const pose = cameraAtFrame(animationRef.current, frameArg, cameraRef.current);
+              result = await viewportRef.current?.renderCamera(pose);
+            }
+          } catch (error) {
+            result = { ok: false, error: error instanceof Error ? error.message : 'Tool failed.' };
+          }
+          await fetch('/api/chat/tool-result', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ id: event.id, result }),
+          }).catch(() => undefined);
+          return;
+        }
         if (event.type !== 'step') return;
         receivedStep = true;
         applyChatScene(event.scene);
+        if (event.camera) {
+          cameraRef.current = event.camera;
+          setCamera(event.camera);
+        }
+        if (event.animation) {
+          animationRef.current = event.animation;
+          setAnimation(event.animation);
+        }
         setSelectedId(event.selectedId);
         setMessages((prev) => [
           ...prev,
@@ -771,6 +957,7 @@ export function Studio({ user, initialWorkspace, onLogout }: StudioProps) {
             changes: event.changes,
             mode: event.mode,
             suggestions: event.suggestions.length > 0 ? event.suggestions : undefined,
+            ...(event.attachments && event.attachments.length > 0 ? { attachments: event.attachments } : {}),
           },
         ]);
         setServerStatus((prev) => prev ?? { mode: 'ai', provider: 'AI model', model: '' });
@@ -797,7 +984,7 @@ export function Studio({ user, initialWorkspace, onLogout }: StudioProps) {
               buffer = buffer.slice(breakLine + 1);
               if (line) {
                 try {
-                  handleEvent(JSON.parse(line) as ChatStreamEvent);
+                  await handleEvent(JSON.parse(line) as ChatStreamEvent);
                 } catch (error) {
                   streamError = error;
                   await reader.cancel().catch(() => undefined);
@@ -813,11 +1000,11 @@ export function Studio({ user, initialWorkspace, onLogout }: StudioProps) {
         }
         if (streamError) throw streamError;
         const tail = `${buffer}${decoder.decode()}`.trim();
-        if (tail) handleEvent(JSON.parse(tail) as ChatStreamEvent);
+        if (tail) await handleEvent(JSON.parse(tail) as ChatStreamEvent);
         if (!receivedStep) throw new Error('The model returned no response.');
       } else {
         const data = (await res.json()) as ChatResponse;
-        handleEvent({ type: 'step', ...data });
+        await handleEvent({ type: 'step', ...data });
       }
     } catch (error) {
       const content = error instanceof Error && error.message !== 'Failed to fetch'
@@ -831,7 +1018,7 @@ export function Studio({ user, initialWorkspace, onLogout }: StudioProps) {
       thinkingRef.current = false;
       setThinking(false);
     }
-  }, [applyChatScene]);
+  }, [applyChatScene, showToast]);
 
   const exportModel = useCallback(async (format: 'glb' | 'obj' | 'stl' | 'usda') => {
     if (exportingRef.current) return;
@@ -1068,6 +1255,8 @@ export function Studio({ user, initialWorkspace, onLogout }: StudioProps) {
               theme={resolvedTheme}
               showGrid={showGrid}
               frameSignal={frameSignal}
+              camera={displayCamera}
+              cameraView={cameraView}
               onSelect={handleSelect}
               onLiveTransform={handleLiveTransform}
               onDragStart={handleDragStart}
@@ -1108,6 +1297,26 @@ export function Studio({ user, initialWorkspace, onLogout }: StudioProps) {
               Drag to orbit <span>·</span> Scroll to zoom <span>·</span> Click to select
             </div>
 
+            <CameraPanel
+              camera={camera}
+              animation={animation}
+              activeFrame={activeFrame}
+              playing={playing}
+              cameraView={cameraView}
+              disabled={thinking}
+              onCameraChange={handleCameraChange}
+              onFrameChange={(frame) => setActiveFrame(Math.max(0, Math.min(animation.duration, Math.round(frame))))}
+              onTogglePlay={() => setPlaying((value) => !value)}
+              onAnimationSettings={handleAnimationSettings}
+              onAddKeyframe={handleAddKeyframe}
+              onDeleteKeyframe={handleDeleteKeyframe}
+              onToggleCameraView={() => setCameraView((value) => !value)}
+              onSetFromView={handleSetFromView}
+              onRender={() => { void handleRenderFrame(); }}
+              onScreenshot={() => { void handleScreenshot(); }}
+              onClearAnimation={handleClearAnimation}
+            />
+
             <div className="viewport-viewbar" role="toolbar" aria-label="View options">
               <button type="button" className={renderMode === 'studio' ? 'is-active' : ''} onClick={() => setRenderMode('studio')} title="Studio shading" aria-label="Studio shading">
                 <Sun size={15} />
@@ -1147,7 +1356,7 @@ export function Studio({ user, initialWorkspace, onLogout }: StudioProps) {
             thinking={thinking}
             status={serverStatus}
             open={chatOpen}
-            onSend={(text) => { void sendMessage(text); }}
+            onSend={(text, attachments) => { void sendMessage(text, attachments); }}
             onResetChat={resetChat}
             onClose={() => setChatOpen(false)}
           />

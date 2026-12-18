@@ -17,11 +17,15 @@ import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js';
 import type { OrbitControls as OrbitControlsImpl } from 'three-stdlib';
 import { downloadBlob } from '../lib/download';
 import { createGeometry } from '../scene/geometry';
-import type { RenderMode, SceneObject, Tool, Vec3 } from '../scene/types';
+import type { CameraSettings, RenderMode, SceneObject, Tool, Vec3 } from '../scene/types';
 import { clamp, round } from '../scene/utils';
 
 export interface ViewportHandle {
   downloadGLB: (filename: string) => Promise<void>;
+  setViewCamera: (command: { position?: Vec3; target?: Vec3; fov?: number }) => void;
+  getViewCamera: () => { position: Vec3; target: Vec3; fov: number };
+  captureScreenshot: () => Promise<{ dataUrl: string; width: number; height: number }>;
+  renderCamera: (camera: CameraSettings, filename?: string) => Promise<{ dataUrl: string; width: number; height: number }>;
 }
 
 interface ViewportProps {
@@ -32,10 +36,18 @@ interface ViewportProps {
   theme: 'light' | 'dark';
   showGrid: boolean;
   frameSignal: number;
+  camera: CameraSettings;
+  cameraView: boolean;
   onSelect: (id: string | null) => void;
   onLiveTransform: (id: string, patch: { position?: Vec3; rotation?: Vec3; scale?: Vec3 }) => void;
   onDragStart: () => void;
   onDragEnd: () => void;
+}
+
+interface SceneApi {
+  gl: THREE.WebGLRenderer;
+  scene: THREE.Scene;
+  camera: THREE.PerspectiveCamera;
 }
 
 function ShapeGeometry({ obj }: { obj: SceneObject }) {
@@ -169,14 +181,37 @@ function SelectionGizmo({ selectedId, tool, objectsKey, onLiveTransform, onDragS
   );
 }
 
-function CameraRig({ rootRef, frameSignal }: { rootRef: RefObject<THREE.Group | null>; frameSignal: number }) {
-  const controlsRef = useRef<OrbitControlsImpl>(null);
-  const camera = useThree((state) => state.camera);
+function CameraRig({
+  rootRef,
+  frameSignal,
+  controlsRef,
+  camera,
+  cameraView,
+}: {
+  rootRef: RefObject<THREE.Group | null>;
+  frameSignal: number;
+  controlsRef: RefObject<OrbitControlsImpl | null>;
+  camera: CameraSettings;
+  cameraView: boolean;
+}) {
+  const viewCamera = useThree((state) => state.camera);
   const size = useThree((state) => state.size);
 
   useEffect(() => {
     const controls = controlsRef.current;
     if (!controls) return;
+    if (cameraView) {
+      controls.enabled = false;
+      viewCamera.position.set(camera.position[0], camera.position[1], camera.position[2]);
+      viewCamera.lookAt(camera.target[0], camera.target[1], camera.target[2]);
+      const perspective = viewCamera as THREE.PerspectiveCamera;
+      perspective.fov = camera.fov;
+      perspective.updateProjectionMatrix();
+      controls.target.set(camera.target[0], camera.target[1], camera.target[2]);
+      controls.update();
+      return;
+    }
+    controls.enabled = true;
     const root = rootRef.current;
     const center = new THREE.Vector3(0, 1.5, 0);
     let radius = 2.4;
@@ -189,20 +224,20 @@ function CameraRig({ rootRef, frameSignal }: { rootRef: RefObject<THREE.Group | 
         radius = Math.max(sphere.radius, 0.9);
       }
     }
-    const perspective = camera as THREE.PerspectiveCamera;
+    const perspective = viewCamera as THREE.PerspectiveCamera;
     const vHalf = (perspective.fov * Math.PI) / 360;
     const aspect = Math.max(0.35, size.width / Math.max(1, size.height));
     const hHalf = Math.atan(Math.tan(vHalf) * aspect);
     const fit = Math.min(vHalf, hHalf);
     const distance = clamp((radius / Math.sin(fit)) * 1.08, 4.2, 56);
     const direction = new THREE.Vector3(0.574, 0.255, 0.778).normalize();
-    camera.position.copy(center).addScaledVector(direction, distance);
-    camera.near = Math.max(0.05, distance / 200);
-    camera.far = Math.max(200, distance * 8);
+    viewCamera.position.copy(center).addScaledVector(direction, distance);
+    viewCamera.near = Math.max(0.05, distance / 200);
+    viewCamera.far = Math.max(200, distance * 8);
     perspective.updateProjectionMatrix();
     controls.target.copy(center);
     controls.update();
-  }, [frameSignal, size.width, size.height, camera, rootRef]);
+  }, [frameSignal, size.width, size.height, viewCamera, rootRef, controlsRef, cameraView, camera.position, camera.target, camera.fov]);
 
   return (
     <OrbitControls
@@ -221,6 +256,36 @@ function CameraRig({ rootRef, frameSignal }: { rootRef: RefObject<THREE.Group | 
   );
 }
 
+function RenderCameraHelper({ camera }: { camera: CameraSettings }) {
+  const helper = useMemo(() => {
+    const cam = new THREE.PerspectiveCamera(camera.fov, 16 / 9, 0.1, 40);
+    cam.position.set(camera.position[0], camera.position[1], camera.position[2]);
+    cam.lookAt(camera.target[0], camera.target[1], camera.target[2]);
+    cam.updateMatrixWorld(true);
+    return new THREE.CameraHelper(cam);
+  }, [camera.position[0], camera.position[1], camera.position[2], camera.target[0], camera.target[1], camera.target[2], camera.fov]);
+  useEffect(() => () => {
+    helper.geometry.dispose();
+    const material = helper.material as THREE.Material | THREE.Material[];
+    if (Array.isArray(material)) material.forEach((item) => item.dispose());
+    else material.dispose();
+  }, [helper]);
+  return <primitive object={helper} />;
+}
+
+function SceneBridge({ apiRef }: { apiRef: RefObject<SceneApi | null> }) {
+  const gl = useThree((state) => state.gl);
+  const scene = useThree((state) => state.scene);
+  const camera = useThree((state) => state.camera) as THREE.PerspectiveCamera;
+  useEffect(() => {
+    apiRef.current = { gl, scene, camera };
+    return () => {
+      apiRef.current = null;
+    };
+  }, [apiRef, gl, scene, camera]);
+  return null;
+}
+
 interface SceneContentProps {
   objects: SceneObject[];
   selectedId: string | null;
@@ -229,7 +294,11 @@ interface SceneContentProps {
   theme: 'light' | 'dark';
   showGrid: boolean;
   frameSignal: number;
+  camera: CameraSettings;
+  cameraView: boolean;
   rootRef: RefObject<THREE.Group | null>;
+  controlsRef: RefObject<OrbitControlsImpl | null>;
+  apiRef: RefObject<SceneApi | null>;
   onSelect: ViewportProps['onSelect'];
   onLiveTransform: ViewportProps['onLiveTransform'];
   onDragStart: ViewportProps['onDragStart'];
@@ -244,7 +313,11 @@ function SceneContent({
   theme,
   showGrid,
   frameSignal,
+  camera,
+  cameraView,
   rootRef,
+  controlsRef,
+  apiRef,
   onSelect,
   onLiveTransform,
   onDragStart,
@@ -267,7 +340,8 @@ function SceneContent({
 
   return (
     <>
-      <CameraRig rootRef={rootRef} frameSignal={frameSignal} />
+      <SceneBridge apiRef={apiRef} />
+      <CameraRig rootRef={rootRef} frameSignal={frameSignal} controlsRef={controlsRef} camera={camera} cameraView={cameraView} />
 
       <ambientLight intensity={isLight ? 0.62 : 0.5} />
       <hemisphereLight args={isLight ? ['#ffffff', '#d8d4c8', 0.55] : ['#fff4e4', '#202014', 0.45]} />
@@ -341,6 +415,8 @@ function SceneContent({
         ))}
       </group>
 
+      {!cameraView && <RenderCameraHelper camera={camera} />}
+
       <SelectionGizmo
         selectedId={selectedId}
         tool={tool}
@@ -358,10 +434,12 @@ function SceneContent({
 }
 
 export const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
-  { objects, selectedId, tool, renderMode, theme, showGrid, frameSignal, onSelect, onLiveTransform, onDragStart, onDragEnd },
+  { objects, selectedId, tool, renderMode, theme, showGrid, frameSignal, camera, cameraView, onSelect, onLiveTransform, onDragStart, onDragEnd },
   ref,
 ) {
   const rootRef = useRef<THREE.Group>(null);
+  const controlsRef = useRef<OrbitControlsImpl | null>(null);
+  const apiRef = useRef<SceneApi | null>(null);
 
   useImperativeHandle(ref, () => ({
     async downloadGLB(filename: string) {
@@ -401,6 +479,70 @@ export const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewp
         for (const item of disposables) item.dispose();
       }
     },
+    setViewCamera(command) {
+      const api = apiRef.current;
+      if (!api) return;
+      const controls = controlsRef.current;
+      const view = api.camera;
+      if (command.position) view.position.set(command.position[0], command.position[1], command.position[2]);
+      if (command.fov !== undefined) {
+        view.fov = clamp(command.fov, 10, 100);
+        view.updateProjectionMatrix();
+      }
+      if (command.target) {
+        const target = new THREE.Vector3(command.target[0], command.target[1], command.target[2]);
+        controls?.target.copy(target);
+        view.lookAt(target);
+      }
+      view.updateMatrixWorld(true);
+      controls?.update();
+      api.gl.render(api.scene, view);
+    },
+    getViewCamera() {
+      const api = apiRef.current;
+      const target = controlsRef.current?.target ?? new THREE.Vector3(0, 1, 0);
+      const position = api?.camera.position ?? new THREE.Vector3(6, 4, 8);
+      return {
+        position: [round(position.x, 2), round(position.y, 2), round(position.z, 2)],
+        target: [round(target.x, 2), round(target.y, 2), round(target.z, 2)],
+        fov: round(api?.camera.fov ?? 36, 1),
+      };
+    },
+    async captureScreenshot() {
+      const api = apiRef.current;
+      if (!api) throw new Error('Viewport is not ready.');
+      api.gl.render(api.scene, api.camera);
+      const dataUrl = api.gl.domElement.toDataURL('image/png');
+      return { dataUrl, width: api.gl.domElement.width, height: api.gl.domElement.height };
+    },
+    async renderCamera(cameraSettings: CameraSettings, filename?: string) {
+      const api = apiRef.current;
+      if (!api) throw new Error('Viewport is not ready.');
+      const view = api.camera;
+      const previousPosition = view.position.clone();
+      const previousQuaternion = view.quaternion.clone();
+      const previousFov = view.fov;
+      view.position.set(cameraSettings.position[0], cameraSettings.position[1], cameraSettings.position[2]);
+      view.fov = cameraSettings.fov;
+      view.updateProjectionMatrix();
+      view.lookAt(cameraSettings.target[0], cameraSettings.target[1], cameraSettings.target[2]);
+      view.updateMatrixWorld(true);
+      api.gl.render(api.scene, view);
+      const dataUrl = api.gl.domElement.toDataURL('image/png');
+      const width = api.gl.domElement.width;
+      const height = api.gl.domElement.height;
+      view.position.copy(previousPosition);
+      view.quaternion.copy(previousQuaternion);
+      view.fov = previousFov;
+      view.updateProjectionMatrix();
+      view.updateMatrixWorld(true);
+      api.gl.render(api.scene, view);
+      if (filename) {
+        const blob = await (await fetch(dataUrl)).blob();
+        downloadBlob(blob, filename);
+      }
+      return { dataUrl, width, height };
+    },
   }), [objects]);
 
   return (
@@ -420,7 +562,11 @@ export const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewp
         theme={theme}
         showGrid={showGrid}
         frameSignal={frameSignal}
+        camera={camera}
+        cameraView={cameraView}
         rootRef={rootRef}
+        controlsRef={controlsRef}
+        apiRef={apiRef}
         onSelect={onSelect}
         onLiveTransform={onLiveTransform}
         onDragStart={onDragStart}

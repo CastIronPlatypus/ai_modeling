@@ -57,6 +57,35 @@ export interface ObjectInput extends Partial<ObjectDraft> {
 export type BooleanMode = 'union' | 'cut' | 'intersect';
 export type QueryKind = 'find' | 'bounds' | 'overlaps' | 'details';
 
+export interface CameraSettings {
+  position: Vec3;
+  target: Vec3;
+  fov: number;
+}
+
+export interface CameraKeyframe {
+  frame: number;
+  position: Vec3;
+  target: Vec3;
+  fov: number;
+  easing?: 'linear' | 'smooth';
+}
+
+export interface CameraAnimation {
+  fps: number;
+  duration: number;
+  keyframes: CameraKeyframe[];
+}
+
+export interface ChatAttachment {
+  name: string;
+  type: string;
+  size: number;
+  kind: 'image' | 'text' | 'file';
+  dataUrl?: string;
+  text?: string;
+}
+
 export interface QueryOperation {
   type: 'query';
   kind: QueryKind;
@@ -93,6 +122,12 @@ export type RawSceneOperation =
   | { type: 'ungroup'; ids?: string[]; group?: string }
   | { type: 'bevel'; id: string; amount: number }
   | { type: 'deform'; id: string; twist?: number; taper?: number; bend?: number }
+  | { type: 'viewport'; position?: Vec3; target?: Vec3; fov?: number }
+  | { type: 'screenshot'; name?: string }
+  | { type: 'render'; frame?: number; name?: string }
+  | { type: 'camera'; position?: Vec3; target?: Vec3; fov?: number }
+  | { type: 'camera_keyframe'; frame: number; position?: Vec3; target?: Vec3; fov?: number; easing?: 'linear' | 'smooth' }
+  | { type: 'animation'; fps?: number; duration?: number; clear?: boolean }
   | QueryOperation;
 
 export type Tool = 'select' | 'move' | 'rotate' | 'scale';
@@ -103,6 +138,7 @@ export type AiProviderPref = 'auto' | AiProviderId;
 export interface ChatTurn {
   role: 'user' | 'assistant';
   content: string;
+  attachments?: ChatAttachment[];
 }
 
 export interface ChatRequest {
@@ -110,6 +146,8 @@ export interface ChatRequest {
   scene: SceneObject[];
   selectedId?: string | null;
   aiProvider?: AiProviderPref;
+  camera?: CameraSettings;
+  animation?: CameraAnimation;
 }
 
 export interface ChatResponse {
@@ -120,6 +158,9 @@ export interface ChatResponse {
   suggestions: string[];
   changes: string[];
   mode: 'local' | 'ai';
+  camera?: CameraSettings;
+  animation?: CameraAnimation;
+  attachments?: ChatAttachment[];
 }
 
 export interface AiProviderOption {
@@ -138,6 +179,7 @@ export interface ServerStatus {
 
 export type ChatStreamEvent =
   | ({ type: 'step' } & ChatResponse)
+  | { type: 'tool_request'; id: string; tool: 'viewport' | 'screenshot' | 'render'; args: Record<string, unknown> }
   | { type: 'done' }
   | { type: 'error'; error: string };
 

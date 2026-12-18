@@ -4,10 +4,18 @@ import { createOpenAI } from '@ai-sdk/openai';
 import { DEFAULT_PROVIDER_SETTINGS } from '../src/lib/accounts';
 import type { ProviderSettings, UserKeys } from '../src/lib/accounts';
 import { applyOperations, sanitizeScene } from '../src/scene/operations';
+import {
+  applyAnimationPatch,
+  applyCameraPatch,
+  sanitizeAnimation,
+  sanitizeCamera,
+  upsertKeyframe,
+} from '../src/scene/camera';
 import type {
   AiProviderId,
   AiProviderOption,
   AiProviderPref,
+  ChatAttachment,
   ChatRequest,
   ChatResponse,
   ChatStreamEvent,
@@ -17,6 +25,7 @@ import type {
   ServerStatus,
 } from '../src/scene/types';
 import { AiResultSchema } from './schema';
+import { newId } from '../src/scene/utils';
 
 const SYSTEM_PROMPT = `You are Forma, an expert 3D modeler and art director inside a browser modeling studio. You build clean, recognizable, attractive models from primitive shapes, extrusions, and CSG operations by returning scene operations.
 
@@ -69,6 +78,17 @@ ADVANCED MODELING TOOLS
 - bevel rounds edges of box, wedge, and extrude parts. Amount is 0.02-0.45 in meters. Other shapes are already rounded and ignore bevel.
 - deform works on any part: twist rotates around Y from bottom to top in degrees; taper is the top width ratio (1 = same, 0.5 = half width at top, 2 = double width at top); bend bends around Z in degrees from bottom to top. Values combine. Use small values for subtle bends: twist -180..180, taper 0.3..2.5, bend -90..90.
 - After a boolean or merge, target ids are gone. Do not update or delete them after they were consumed.
+
+CAMERA, VIEWPORT, SCREENSHOTS, AND ANIMATION
+- The user has a viewport camera (where they are looking now) and a separate scene render camera. CURRENT CAMERA and CURRENT ANIMATION show the render camera and keyframes.
+- viewport: {"type":"viewport","position":[x,y,z]?,"target":[x,y,z]?,"fov":36?} moves the user's viewport camera. Omitted fields stay unchanged. Use it to show the model from a useful angle or look at a detail.
+- camera: {"type":"camera","position":[x,y,z]?,"target":[x,y,z]?,"fov":36?} sets the scene render camera.
+- camera_keyframe: {"type":"camera_keyframe","frame":0,"position":[x,y,z]?,"target":[x,y,z]?,"fov":36?,"easing":"smooth"|"linear"?} inserts or replaces a camera keyframe at a frame. Omitted pose fields use the camera pose at that frame.
+- animation: {"type":"animation","fps":24?,"duration":120?,"clear":false?} sets playback fps or duration in frames, or clears all keyframes.
+- Blender-style camera animation uses frame numbers. Add at least two keyframes with different poses; playback interpolates position, target, and fov between them. Smooth easing is the default; use linear for constant motion.
+- screenshot: {"type":"screenshot","name":"..."?} captures the current viewport image, attaches it to the chat, and shows it to you on the next step. Use it to check the scene after edits.
+- render: {"type":"render","frame":0?,"name":"..."?} renders the scene from the render camera at a frame (default 0), attaches the image, and shows it to you on the next step.
+- Use screenshot or render when you need to see the result. Do not claim the render looks correct until you receive a screenshot or render result.
 
 BUILDING A NEW MODEL
 - For any new model, emit {"type":"clear"} first, then one "add" per part.
@@ -208,17 +228,88 @@ function cleanLine(value: unknown, maxLength: number): string {
   return typeof value === 'string' ? value.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, maxLength) : '';
 }
 
+function sanitizeAttachments(raw: unknown): ChatAttachment[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const out: ChatAttachment[] = [];
+  for (const item of raw.slice(0, 6)) {
+    if (!item || typeof item !== 'object') continue;
+    const source = item as Record<string, unknown>;
+    const kind = source.kind === 'image' || source.kind === 'text' ? source.kind : 'file';
+    const name = cleanLine(source.name, 120) || 'attachment';
+    const type = cleanLine(source.type, 80) || 'application/octet-stream';
+    const size = typeof source.size === 'number' && Number.isFinite(source.size) ? Math.max(0, Math.round(source.size)) : 0;
+    const attachment: ChatAttachment = { name, type, size, kind };
+    if (kind === 'image') {
+      if (typeof source.dataUrl !== 'string' || !/^data:image\//i.test(source.dataUrl) || source.dataUrl.length > 3_000_000) continue;
+      attachment.dataUrl = source.dataUrl;
+    } else if (kind === 'text') {
+      attachment.text = typeof source.text === 'string' ? source.text.slice(0, 12_000) : '';
+    }
+    out.push(attachment);
+  }
+  return out.length > 0 ? out : undefined;
+}
+
 function sanitizeMessages(raw: unknown): ChatTurn[] {
   if (!Array.isArray(raw)) return [];
   const out: ChatTurn[] = [];
   for (const item of raw.slice(-24)) {
     if (!item || typeof item !== 'object') continue;
-    const msg = item as { role?: unknown; content?: unknown };
+    const msg = item as { role?: unknown; content?: unknown; attachments?: unknown };
     if ((msg.role === 'user' || msg.role === 'assistant') && typeof msg.content === 'string') {
-      out.push({ role: msg.role, content: msg.content.slice(0, 2000) });
+      const turn: ChatTurn = { role: msg.role, content: msg.content.slice(0, 2000) };
+      const attachments = sanitizeAttachments(msg.attachments);
+      if (attachments && msg.role === 'user') turn.attachments = attachments;
+      out.push(turn);
     }
   }
   return out.slice(-20);
+}
+
+interface PendingToolRequest {
+  userId: string;
+  resolve: (value: unknown) => void;
+  timer: ReturnType<typeof setTimeout>;
+}
+
+const pendingToolRequests = new Map<string, PendingToolRequest>();
+
+export function resolveToolRequest(id: string, userId: string, result: unknown): boolean {
+  const pending = pendingToolRequests.get(id);
+  if (!pending || pending.userId !== userId) return false;
+  clearTimeout(pending.timer);
+  pendingToolRequests.delete(id);
+  pending.resolve(result);
+  return true;
+}
+
+function requestClientTool(
+  send: (event: ChatStreamEvent) => void,
+  userId: string,
+  tool: 'viewport' | 'screenshot' | 'render',
+  args: Record<string, unknown>,
+): Promise<unknown> {
+  return new Promise((resolve) => {
+    const id = newId('tool');
+    const timer = setTimeout(() => {
+      pendingToolRequests.delete(id);
+      resolve(null);
+    }, 30_000);
+    pendingToolRequests.set(id, { userId, resolve, timer });
+    send({ type: 'tool_request', id, tool, args });
+  });
+}
+
+function imagePartFromAttachment(attachment: ChatAttachment) {
+  if (!attachment.dataUrl) return null;
+  const match = attachment.dataUrl.match(/^data:([^;]+);base64,(.+)$/s);
+  if (!match) return null;
+  return {
+    type: 'file' as const,
+    mediaType: match[1] as string,
+    filename: attachment.name,
+    data: { type: 'data' as const, data: match[2] as string },
+  };
 }
 
 function compactScene(scene: SceneObject[]) {
@@ -256,6 +347,7 @@ async function generateAiReply(
   userKeys: UserKeys,
   settings: ProviderSettings,
   onStep: (step: ChatResponse) => void,
+  requestTool: (tool: 'viewport' | 'screenshot' | 'render', args: Record<string, unknown>) => Promise<unknown>,
 ): Promise<ChatResponse> {
   let model;
   if (status.providerId === 'anthropic') {
@@ -287,15 +379,26 @@ async function generateAiReply(
 
   const conversation: ChatTurn[] = [...request.messages];
   let currentScene = request.scene;
+  let currentCamera = sanitizeCamera(request.camera);
+  let currentAnimation = sanitizeAnimation(request.animation, currentCamera);
   let currentSelectedId = request.selectedId ?? null;
   let finalResponse: ChatResponse | null = null;
   let queryNotes: string[] = [];
+  const lastUserMessage = [...conversation].reverse().find((m) => m.role === 'user');
+  const userAttachments = lastUserMessage?.attachments ?? [];
+  const turnImages: ChatAttachment[] = userAttachments.filter((a) => a.kind === 'image' && a.dataUrl).slice(0, 4);
+  const attachmentNotes = userAttachments
+    .map((a) => (a.kind === 'text' ? `- ${a.name} (${a.type}):\n${a.text ?? ''}` : `- ${a.name} (${a.type}, ${a.size} bytes, ${a.kind})`))
+    .join('\n');
 
   for (let stepIndex = 0; stepIndex < MAX_STEPS; stepIndex += 1) {
     const lastUser = [...conversation].reverse().find((m) => m.role === 'user');
     const history = conversation
       .slice(-12)
-      .map((m) => `${m.role === 'user' ? 'User' : 'Forma'}: ${m.content.replace(/\s+/g, ' ').slice(0, 700)}`)
+      .map((m) => {
+        const names = m.attachments && m.attachments.length > 0 ? ` [attached: ${m.attachments.map((a) => a.name).join(', ')}]` : '';
+        return `${m.role === 'user' ? 'User' : 'Forma'}: ${m.content.replace(/\s+/g, ' ').slice(0, 700)}${names}`;
+      })
       .join('\n');
     const selected = currentSelectedId ? currentScene.find((o) => o.id === currentSelectedId) : null;
 
@@ -303,40 +406,107 @@ async function generateAiReply(
       `CURRENT SCENE (${currentScene.length} objects):`,
       JSON.stringify(compactScene(currentScene)),
       `SELECTED OBJECT: ${selected ? `${selected.id} (${selected.name})` : 'none'}`,
+      `CURRENT CAMERA: ${JSON.stringify(currentCamera)}`,
+      `CURRENT ANIMATION: ${JSON.stringify(currentAnimation)}`,
       'CONVERSATION SO FAR:',
       history || '(none)',
     ];
-    if (queryNotes.length > 0) {
-      promptParts.push('QUERY RESULTS FROM PREVIOUS STEP:', ...queryNotes);
-    }
+    if (attachmentNotes) promptParts.push('USER ATTACHMENTS (text files and metadata):', attachmentNotes);
+    if (queryNotes.length > 0) promptParts.push('QUERY RESULTS FROM PREVIOUS STEP:', ...queryNotes);
     promptParts.push(
       'USER REQUEST:',
       lastUser?.content ?? '',
       `STEP: ${stepIndex + 1} of up to ${MAX_STEPS}. Set done=false only if more work is needed after this step.`,
     );
     const prompt = promptParts.join('\n');
+    const imageParts = turnImages.map(imagePartFromAttachment).filter((part): part is NonNullable<ReturnType<typeof imagePartFromAttachment>> => Boolean(part));
+    const modelMessages = imageParts.length > 0
+      ? [{ role: 'user' as const, content: [{ type: 'text' as const, text: prompt }, ...imageParts] }]
+      : null;
 
     const { output } = await generateText({
       model,
       system: SYSTEM_PROMPT,
-      prompt,
+      ...(modelMessages ? { messages: modelMessages } : { prompt }),
       output: Output.object({ schema: AiResultSchema }),
       abortSignal: AbortSignal.timeout(60_000),
     });
     if (!output) throw new Error('The model returned no structured output.');
 
     const ops = output.operations as unknown as RawSceneOperation[];
-    const applied = applyOperations(currentScene, ops);
-    const hasChange = applied.changes.length > 0;
-    const hasQuery = applied.queryResults.length > 0;
+    let scene = currentScene;
+    let camera = currentCamera;
+    let animation = currentAnimation;
+    const addedIds: string[] = [];
+    const updatedIds: string[] = [];
+    const deletedIds: string[] = [];
+    const queryResults: string[] = [];
+    const changes: string[] = [];
+    const stepAttachments: ChatAttachment[] = [];
+
+    for (const op of ops) {
+      if (!op || typeof op !== 'object') continue;
+      if (op.type === 'viewport') {
+        await requestTool('viewport', { position: op.position, target: op.target, fov: op.fov });
+        changes.push('Moved viewport');
+        continue;
+      }
+      if (op.type === 'screenshot' || op.type === 'render') {
+        const args = op.type === 'render' ? { frame: op.frame, name: op.name } : { name: op.name };
+        const result = (await requestTool(op.type, args)) as { dataUrl?: unknown } | null;
+        const dataUrl = result && typeof result.dataUrl === 'string' ? result.dataUrl : '';
+        if (/^data:image\//i.test(dataUrl)) {
+          const attachment: ChatAttachment = {
+            name: cleanLine(op.name, 60) || (op.type === 'render' ? 'Camera render' : 'Scene screenshot'),
+            type: 'image/png',
+            size: Math.round(dataUrl.length * 0.75),
+            kind: 'image',
+            dataUrl,
+          };
+          stepAttachments.push(attachment);
+          turnImages.push(attachment);
+          while (turnImages.length > 4) turnImages.shift();
+          changes.push(op.type === 'render' ? 'Rendered camera view' : 'Captured screenshot');
+        } else {
+          changes.push(op.type === 'render' ? 'Render failed' : 'Screenshot failed');
+        }
+        continue;
+      }
+      if (op.type === 'camera') {
+        camera = applyCameraPatch(camera, op);
+        changes.push('Updated camera');
+        continue;
+      }
+      if (op.type === 'camera_keyframe') {
+        animation = upsertKeyframe(animation, op, camera);
+        changes.push(`Keyframed camera at frame ${Math.round(op.frame)}`);
+        continue;
+      }
+      if (op.type === 'animation') {
+        animation = applyAnimationPatch(animation, op);
+        changes.push('Updated camera animation');
+        continue;
+      }
+      const applied = applyOperations(scene, [op]);
+      scene = applied.scene;
+      addedIds.push(...applied.addedIds);
+      updatedIds.push(...applied.updatedIds);
+      deletedIds.push(...applied.deletedIds);
+      queryResults.push(...applied.queryResults);
+      changes.push(...applied.changes);
+    }
+
+    const uniqueChanges = Array.from(new Set(changes));
+    const hasChange = uniqueChanges.length > 0;
+    const hasQuery = queryResults.length > 0;
     let selectedId: string | null = currentSelectedId;
     if (hasChange) {
       selectedId = null;
-      const lastAdded = applied.addedIds[applied.addedIds.length - 1];
+      const lastAdded = addedIds[addedIds.length - 1];
       if (lastAdded) selectedId = lastAdded;
-      else if (currentSelectedId && applied.updatedIds.includes(currentSelectedId)) selectedId = currentSelectedId;
-      else if (applied.updatedIds[0] && applied.scene.some((o) => o.id === applied.updatedIds[0])) selectedId = applied.updatedIds[0];
-      else if (currentSelectedId && applied.scene.some((o) => o.id === currentSelectedId)) selectedId = currentSelectedId;
+      else if (currentSelectedId && updatedIds.includes(currentSelectedId)) selectedId = currentSelectedId;
+      else if (updatedIds[0] && scene.some((o) => o.id === updatedIds[0])) selectedId = updatedIds[0];
+      else if (currentSelectedId && scene.some((o) => o.id === currentSelectedId)) selectedId = currentSelectedId;
     }
 
     const finished = output.done || (!hasChange && !hasQuery) || stepIndex === MAX_STEPS - 1;
@@ -345,20 +515,25 @@ async function generateAiReply(
       const suggestions = finished ? output.suggestions.map((s) => cleanLine(s, 60)).filter(Boolean).slice(0, 3) : [];
       const step: ChatResponse = {
         reply: cleanLine(output.reply, 500) || (finished ? 'Done.' : 'Working on the next step…'),
-        scene: applied.scene,
-        changedIds: applied.changedIds,
+        scene,
+        changedIds: Array.from(new Set([...addedIds, ...updatedIds, ...deletedIds])),
         selectedId,
         suggestions,
-        changes: applied.changes,
+        changes: uniqueChanges,
         mode: 'ai',
+        camera,
+        animation,
+        ...(stepAttachments.length > 0 ? { attachments: stepAttachments } : {}),
       };
       onStep(step);
       finalResponse = step;
       conversation.push({ role: 'assistant', content: step.reply });
     }
-    currentScene = applied.scene;
+    currentScene = scene;
+    currentCamera = camera;
+    currentAnimation = animation;
     currentSelectedId = selectedId;
-    queryNotes = applied.queryResults;
+    queryNotes = queryResults;
     if (finished) break;
   }
 
@@ -368,7 +543,7 @@ async function generateAiReply(
 
 export async function handleChat(
   request: Request,
-  context: { userKeys?: UserKeys; providerSettings?: ProviderSettings } = {},
+  context: { userId?: string; userKeys?: UserKeys; providerSettings?: ProviderSettings } = {},
 ): Promise<Response> {
   const userKeys = context.userKeys ?? {};
   const settings = context.providerSettings ?? DEFAULT_PROVIDER_SETTINGS;
@@ -390,10 +565,12 @@ export async function handleChat(
     return Response.json({ error: 'Invalid request body.' }, { status: 400 });
   }
 
-  const body = payload as { messages?: unknown; scene?: unknown; selectedId?: unknown; aiProvider?: unknown };
+  const body = payload as { messages?: unknown; scene?: unknown; selectedId?: unknown; aiProvider?: unknown; camera?: unknown; animation?: unknown };
   const status = resolveStatus(toAiProviderPref(body.aiProvider), userKeys, settings);
   const messages = sanitizeMessages(body.messages);
   const scene = sanitizeScene(body.scene);
+  const camera = sanitizeCamera(body.camera);
+  const animation = sanitizeAnimation(body.animation, camera);
   const selectedId = typeof body.selectedId === 'string' ? body.selectedId : null;
   const lastUser = [...messages].reverse().find((m) => m.role === 'user');
   if (!lastUser) {
@@ -406,7 +583,8 @@ export async function handleChat(
       { status: 400 },
     );
   }
-  const chatRequest: ChatRequest = { messages, scene, selectedId };
+  const chatRequest: ChatRequest = { messages, scene, selectedId, camera, animation };
+  const userId = context.userId ?? '';
   const encoder = new TextEncoder();
   const stream = new ReadableStream<Uint8Array>({
     async start(controller) {
@@ -414,9 +592,14 @@ export async function handleChat(
         controller.enqueue(encoder.encode(`${JSON.stringify(event)}\n`));
       };
       try {
-        await generateAiReply(status, chatRequest, userKeys, settings, (step) => {
-          send({ type: 'step', ...step });
-        });
+        await generateAiReply(
+          status,
+          chatRequest,
+          userKeys,
+          settings,
+          (step) => send({ type: 'step', ...step }),
+          (tool, args) => requestClientTool(send, userId, tool, args),
+        );
         send({ type: 'done' });
       } catch (error) {
         const detail = error instanceof Error ? error.message.slice(0, 240) : 'unknown error';

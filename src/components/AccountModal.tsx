@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { KeyRound, LogOut, Monitor, Moon, Sun, X } from 'lucide-react';
+import { Check, Copy, KeyRound, LogOut, Monitor, Moon, Plus, Sun, Trash2, X } from 'lucide-react';
 import type { HasKeys, KeyProviderId, ProviderSettings, PublicUser } from '../lib/accounts';
 import { avatarColor, initials } from '../lib/accounts';
 import type { ThemePref } from '../lib/theme';
@@ -26,6 +26,13 @@ const EMPTY_KEY_DRAFTS: Record<KeyProviderId, string> = {
 };
 
 type KeyMessage = { ok: boolean; text: string };
+
+interface TokenSummary {
+  id: string;
+  name: string;
+  createdAt: string;
+  lastUsedAt?: string;
+}
 
 export function ThemePicker({
   value,
@@ -92,12 +99,33 @@ export function AccountModal({
   const [keyDrafts, setKeyDrafts] = useState<Record<KeyProviderId, string>>({ ...EMPTY_KEY_DRAFTS });
   const [savingProvider, setSavingProvider] = useState<KeyProviderId | null>(null);
   const [keyMessages, setKeyMessages] = useState<Partial<Record<KeyProviderId, KeyMessage>>>({});
+  const [tokens, setTokens] = useState<TokenSummary[]>([]);
+  const [tokenName, setTokenName] = useState('MCP token');
+  const [newToken, setNewToken] = useState<string | null>(null);
+  const [tokenBusy, setTokenBusy] = useState(false);
+  const [tokenError, setTokenError] = useState<string | null>(null);
+  const [tokenCopied, setTokenCopied] = useState(false);
 
   useEffect(() => {
     if (!open) return;
     setKeyDrafts({ ...EMPTY_KEY_DRAFTS });
     setKeyMessages({});
     setSavingProvider(null);
+    setNewToken(null);
+    setTokenError(null);
+    setTokenCopied(false);
+    let cancelled = false;
+    fetch('/api/account/tokens')
+      .then((res) => res.json() as Promise<{ tokens?: TokenSummary[] }>)
+      .then((data) => {
+        if (!cancelled && Array.isArray(data.tokens)) setTokens(data.tokens);
+      })
+      .catch(() => {
+        if (!cancelled) setTokenError('Could not load access tokens.');
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [open]);
 
   useEffect(() => {
@@ -175,6 +203,54 @@ export function AccountModal({
       setKeyMessages((prev) => ({ ...prev, [provider]: { ok: true, text: clear ? 'Key removed.' : 'Key saved.' } }));
     } else {
       setKeyMessages((prev) => ({ ...prev, [provider]: { ok: false, text: result.error ?? 'Could not save the key.' } }));
+    }
+  };
+
+  const createToken = async () => {
+    if (tokenBusy) return;
+    setTokenBusy(true);
+    setTokenError(null);
+    try {
+      const res = await fetch('/api/account/tokens', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ name: tokenName }),
+      });
+      const data = (await res.json()) as { token?: string; tokens?: TokenSummary[]; error?: string };
+      if (!res.ok || !data.token) throw new Error(data.error ?? 'Could not create the token.');
+      setNewToken(data.token);
+      setTokenCopied(false);
+      if (Array.isArray(data.tokens)) setTokens(data.tokens);
+    } catch (error) {
+      setTokenError(error instanceof Error ? error.message : 'Could not create the token.');
+    } finally {
+      setTokenBusy(false);
+    }
+  };
+
+  const revokeToken = async (id: string) => {
+    if (tokenBusy) return;
+    setTokenBusy(true);
+    setTokenError(null);
+    try {
+      const res = await fetch(`/api/account/tokens/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      const data = (await res.json()) as { tokens?: TokenSummary[]; error?: string };
+      if (!res.ok) throw new Error(data.error ?? 'Could not revoke the token.');
+      if (Array.isArray(data.tokens)) setTokens(data.tokens);
+    } catch (error) {
+      setTokenError(error instanceof Error ? error.message : 'Could not revoke the token.');
+    } finally {
+      setTokenBusy(false);
+    }
+  };
+
+  const copyToken = async () => {
+    if (!newToken) return;
+    try {
+      await navigator.clipboard.writeText(newToken);
+      setTokenCopied(true);
+    } catch {
+      setTokenError('Could not copy the token. Select it and copy it manually.');
     }
   };
 
@@ -274,6 +350,71 @@ export function AccountModal({
                 <LogOut size={13} /> Sign out
               </button>
             </div>
+          </section>
+
+          <section className="account-section">
+            <h3>MCP access</h3>
+            <p className="account-section-desc">
+              Create an access token for the Forma MCP server. The server uses it to act on your account: list and edit
+              models, set the camera, animate it, and render images. Tokens are shown once and stored hashed.
+            </p>
+            <div className="token-create-row">
+              <input
+                className="text-input"
+                type="text"
+                value={tokenName}
+                onChange={(event) => setTokenName(event.target.value)}
+                placeholder="Token name"
+                aria-label="Token name"
+                maxLength={60}
+                disabled={tokenBusy}
+              />
+              <button type="button" className="btn-ghost" disabled={tokenBusy} onClick={() => { void createToken(); }}>
+                <Plus size={13} /> {tokenBusy ? 'Working…' : 'Create token'}
+              </button>
+            </div>
+            {newToken && (
+              <div className="token-reveal">
+                <span className="token-reveal-label">Copy this token now. It will not be shown again.</span>
+                <div className="token-reveal-row">
+                  <code>{newToken}</code>
+                  <button type="button" className="btn-ghost" onClick={() => { void copyToken(); }}>
+                    {tokenCopied ? <Check size={13} /> : <Copy size={13} />} {tokenCopied ? 'Copied' : 'Copy'}
+                  </button>
+                </div>
+              </div>
+            )}
+            {tokenError && <span className="key-message is-error" role="status">{tokenError}</span>}
+            {tokens.length > 0 ? (
+              <ul className="token-list">
+                {tokens.map((token) => (
+                  <li key={token.id} className="token-item">
+                    <span className="token-item-text">
+                      <strong>{token.name}</strong>
+                      <small>
+                        Created {new Date(token.createdAt).toLocaleDateString()}
+                        {token.lastUsedAt ? ` · Last used ${new Date(token.lastUsedAt).toLocaleDateString()}` : ' · Never used'}
+                      </small>
+                    </span>
+                    <button
+                      type="button"
+                      className="btn-ghost btn-danger-ghost"
+                      disabled={tokenBusy}
+                      onClick={() => { void revokeToken(token.id); }}
+                      title={`Revoke ${token.name}`}
+                    >
+                      <Trash2 size={13} /> Revoke
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="account-section-desc">No access tokens yet.</p>
+            )}
+            <p className="token-hint">
+              Run <code>bun run mcp</code> with <code>FORMA_TOKEN</code> set to the token. Set <code>FORMA_URL</code> if the
+              studio is not at <code>http://127.0.0.1:5173</code>.
+            </p>
           </section>
 
           <section className="account-section">

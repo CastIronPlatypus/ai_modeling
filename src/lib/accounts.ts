@@ -1,5 +1,6 @@
+import { DEFAULT_ANIMATION, DEFAULT_CAMERA, sanitizeAnimation, sanitizeCamera } from '../scene/camera';
 import { sanitizeScene } from '../scene/operations';
-import type { AiProviderId, AiProviderPref, SceneObject } from '../scene/types';
+import type { AiProviderId, AiProviderPref, CameraAnimation, CameraSettings, ChatAttachment, SceneObject } from '../scene/types';
 import { newId } from '../scene/utils';
 import type { ThemePref } from './theme';
 
@@ -14,6 +15,7 @@ export interface StoredMessage {
   changes?: string[];
   mode?: 'local' | 'ai';
   suggestions?: string[];
+  attachments?: ChatAttachment[];
 }
 
 export interface ModelDoc {
@@ -21,6 +23,8 @@ export interface ModelDoc {
   name: string;
   scene: SceneObject[];
   messages: StoredMessage[];
+  camera: CameraSettings;
+  animation: CameraAnimation;
   createdAt: string;
   updatedAt: string;
 }
@@ -94,6 +98,8 @@ function createBlankModel(existing: ModelDoc[]): ModelDoc {
     name: uniqueModelName(existing),
     scene: [],
     messages: [newModelGreeting()],
+    camera: { ...DEFAULT_CAMERA, position: [...DEFAULT_CAMERA.position], target: [...DEFAULT_CAMERA.target] },
+    animation: { ...DEFAULT_ANIMATION, keyframes: [] },
     createdAt: now,
     updatedAt: now,
   };
@@ -157,6 +163,29 @@ function cleanStrings(value: unknown, maxItems: number, maxLength: number): stri
   return out.length > 0 ? out : undefined;
 }
 
+function normalizeAttachments(raw: unknown): ChatAttachment[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const out: ChatAttachment[] = [];
+  for (const item of raw.slice(0, 6)) {
+    if (!item || typeof item !== 'object') continue;
+    const source = item as Record<string, unknown>;
+    const name = typeof source.name === 'string' ? source.name.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 120) : '';
+    const type = typeof source.type === 'string' ? source.type.slice(0, 80) : 'application/octet-stream';
+    const size = typeof source.size === 'number' && Number.isFinite(source.size) ? Math.max(0, Math.round(source.size)) : 0;
+    const kind = source.kind === 'image' || source.kind === 'text' ? source.kind : 'file';
+    const attachment: ChatAttachment = { name: name || 'attachment', type, size, kind };
+    if (kind === 'image' && typeof source.dataUrl === 'string' && /^data:image\//i.test(source.dataUrl) && source.dataUrl.length <= 3_000_000) {
+      attachment.dataUrl = source.dataUrl;
+    } else if (kind === 'text' && typeof source.text === 'string') {
+      attachment.text = source.text.slice(0, 12_000);
+    } else if (kind === 'image') {
+      continue;
+    }
+    out.push(attachment);
+  }
+  return out.length > 0 ? out : undefined;
+}
+
 function normalizeMessages(raw: unknown): StoredMessage[] {
   if (!Array.isArray(raw)) return [greetingMessage()];
   const out: StoredMessage[] = [];
@@ -174,6 +203,8 @@ function normalizeMessages(raw: unknown): StoredMessage[] {
     if (source.mode === 'local' || source.mode === 'ai') message.mode = source.mode;
     const suggestions = cleanStrings(source.suggestions, 4, 80);
     if (suggestions) message.suggestions = suggestions;
+    const attachments = normalizeAttachments(source.attachments);
+    if (attachments) message.attachments = attachments;
     out.push(message);
   }
   if (out.length === 0) return [greetingMessage()];
@@ -186,11 +217,14 @@ function normalizeModel(raw: unknown, fallbackName: string): ModelDoc | null {
   const source = raw as Record<string, unknown>;
   const now = new Date().toISOString();
   const createdAt = typeof source.createdAt === 'string' ? source.createdAt : now;
+  const camera = sanitizeCamera(source.camera);
   return {
     id: typeof source.id === 'string' && source.id ? source.id.slice(0, 64) : newId('model'),
     name: typeof source.name === 'string' && source.name.trim() ? source.name.trim().slice(0, 40) : fallbackName,
     scene: Array.isArray(source.scene) ? sanitizeScene(source.scene) : [],
     messages: normalizeMessages(source.messages),
+    camera,
+    animation: sanitizeAnimation(source.animation, camera),
     createdAt,
     updatedAt: typeof source.updatedAt === 'string' ? source.updatedAt : createdAt,
   };
@@ -225,7 +259,7 @@ export function sanitizeWorkspace(raw: unknown): Workspace {
 export function updateModel<T extends Workspace>(
   workspace: T,
   modelId: string,
-  patch: Partial<Pick<ModelDoc, 'name' | 'scene' | 'messages'>>,
+  patch: Partial<Pick<ModelDoc, 'name' | 'scene' | 'messages' | 'camera' | 'animation'>>,
 ): T {
   if (!workspace.models.some((model) => model.id === modelId)) return workspace;
   const updatedAt = new Date().toISOString();

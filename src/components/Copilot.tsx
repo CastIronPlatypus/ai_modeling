@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import { ArrowUp, Bot, Car, Check, Dices, Home, Info, LoaderCircle, Orbit, Plus, RotateCcw, Sparkles, X } from 'lucide-react';
-import type { ServerStatus } from '../scene/types';
+import { ArrowUp, Bot, Car, Check, Dices, FileText, Home, Info, LoaderCircle, Orbit, Paperclip, Plus, RotateCcw, Sparkles, X } from 'lucide-react';
+import type { ChatAttachment, ServerStatus } from '../scene/types';
 
 export interface UiMessage {
   id: string;
@@ -9,7 +9,12 @@ export interface UiMessage {
   changes?: string[];
   mode?: 'local' | 'ai';
   suggestions?: string[];
+  attachments?: ChatAttachment[];
 }
+
+const TEXT_FILE_RE = /\.(txt|md|markdown|json|csv|tsv|log|ts|tsx|js|jsx|py|css|html|xml|yml|yaml|toml|ini|sh|sql|obj|mtl|usda|gltf)$/i;
+const MAX_ATTACHMENTS = 4;
+const MAX_ATTACHMENT_BYTES = 4_000_000;
 
 const IDEAS = [
   { icon: Home, label: 'Cozy cabin in the woods', prompt: 'A cozy cabin in the woods' },
@@ -34,15 +39,28 @@ interface CopilotProps {
   thinking: boolean;
   status: ServerStatus | null;
   open: boolean;
-  onSend: (text: string) => void;
+  onSend: (text: string, attachments?: ChatAttachment[]) => void;
   onResetChat: () => void;
   onClose: () => void;
 }
 
+function readFileContent(file: File, mode: 'dataUrl' | 'text'): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result ?? ''));
+    reader.onerror = () => reject(new Error(`Could not read ${file.name}.`));
+    if (mode === 'dataUrl') reader.readAsDataURL(file);
+    else reader.readAsText(file);
+  });
+}
+
 export function Copilot({ messages, thinking, status, open, onSend, onResetChat, onClose }: CopilotProps) {
   const [input, setInput] = useState('');
+  const [attachments, setAttachments] = useState<ChatAttachment[]>([]);
+  const [attachmentError, setAttachmentError] = useState<string | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const hasUserMessage = messages.some((message) => message.role === 'user');
   const lastMessageId = messages[messages.length - 1]?.id;
 
@@ -58,11 +76,46 @@ export function Copilot({ messages, thinking, status, open, onSend, onResetChat,
     el.style.height = `${Math.min(el.scrollHeight, 116)}px`;
   }, [input]);
 
-  const send = (text: string) => {
+  const send = (text: string, useAttachments = false) => {
     const clean = text.trim();
-    if (!clean || thinking) return;
+    const files = useAttachments ? attachments : [];
+    if ((!clean && files.length === 0) || thinking) return;
     setInput('');
-    onSend(clean);
+    if (useAttachments) {
+      setAttachments([]);
+      setAttachmentError(null);
+    }
+    onSend(clean || 'See the attached files.', files.length > 0 ? files : undefined);
+  };
+
+  const addFiles = async (files: FileList | File[]) => {
+    if (thinking) return;
+    setAttachmentError(null);
+    const next = [...attachments];
+    for (const file of Array.from(files)) {
+      if (next.length >= MAX_ATTACHMENTS) {
+        setAttachmentError(`You can attach up to ${MAX_ATTACHMENTS} files.`);
+        break;
+      }
+      if (file.size > MAX_ATTACHMENT_BYTES) {
+        setAttachmentError(`${file.name} is larger than 4 MB.`);
+        continue;
+      }
+      try {
+        if (file.type.startsWith('image/')) {
+          const dataUrl = await readFileContent(file, 'dataUrl');
+          next.push({ name: file.name, type: file.type, size: file.size, kind: 'image', dataUrl });
+        } else if (file.type.startsWith('text/') || TEXT_FILE_RE.test(file.name)) {
+          const text = (await readFileContent(file, 'text')).slice(0, 12000);
+          next.push({ name: file.name, type: file.type || 'text/plain', size: file.size, kind: 'text', text });
+        } else {
+          next.push({ name: file.name, type: file.type || 'application/octet-stream', size: file.size, kind: 'file' });
+        }
+      } catch (error) {
+        setAttachmentError(error instanceof Error ? error.message : `Could not read ${file.name}.`);
+      }
+    }
+    setAttachments(next);
   };
 
   const surprise = () => {
@@ -131,7 +184,22 @@ export function Copilot({ messages, thinking, status, open, onSend, onResetChat,
           if (message.role === 'user') {
             return (
               <div key={message.id} className="msg msg-user">
-                <div className="user-bubble">{message.content}</div>
+                <div className="user-bubble">
+                  {message.attachments && message.attachments.length > 0 && (
+                    <div className="message-attachments">
+                      {message.attachments.map((attachment, index) => (
+                        attachment.kind === 'image' && attachment.dataUrl ? (
+                          <img key={`${attachment.name}-${index}`} className="message-image" src={attachment.dataUrl} alt={attachment.name} />
+                        ) : (
+                          <span key={`${attachment.name}-${index}`} className="message-file-chip">
+                            <FileText size={12} /> {attachment.name}
+                          </span>
+                        )
+                      ))}
+                    </div>
+                  )}
+                  {message.content}
+                </div>
               </div>
             );
           }
@@ -140,6 +208,19 @@ export function Copilot({ messages, thinking, status, open, onSend, onResetChat,
               <span className="assistant-avatar" aria-hidden="true"><Sparkles size={12} /></span>
               <div className="assistant-body">
                 <p className="assistant-text">{message.content}</p>
+                {message.attachments && message.attachments.length > 0 && (
+                  <div className="assistant-attachments">
+                    {message.attachments.map((attachment, index) => (
+                      attachment.kind === 'image' && attachment.dataUrl ? (
+                        <img key={`${attachment.name}-${index}`} className="assistant-image" src={attachment.dataUrl} alt={attachment.name} />
+                      ) : (
+                        <span key={`${attachment.name}-${index}`} className="message-file-chip">
+                          <FileText size={12} /> {attachment.name}
+                        </span>
+                      )
+                    ))}
+                  </div>
+                )}
                 {message.changes && message.changes.length > 0 && (
                   <div className="change-list">
                     {message.changes.map((change) => (
@@ -194,10 +275,34 @@ export function Copilot({ messages, thinking, status, open, onSend, onResetChat,
         className="composer"
         onSubmit={(event) => {
           event.preventDefault();
-          send(input);
+          send(input, true);
         }}
       >
         <div className="composer-box">
+          {(attachments.length > 0 || attachmentError) && (
+            <div className="composer-attachments">
+              {attachments.map((attachment, index) => (
+                <span key={`${attachment.name}-${index}`} className="composer-attachment-chip">
+                  {attachment.kind === 'image' && attachment.dataUrl ? (
+                    <img src={attachment.dataUrl} alt={attachment.name} />
+                  ) : (
+                    <FileText size={12} />
+                  )}
+                  <span className="composer-attachment-name">{attachment.name}</span>
+                  <button
+                    type="button"
+                    className="composer-attachment-remove"
+                    onClick={() => setAttachments((prev) => prev.filter((_, i) => i !== index))}
+                    aria-label={`Remove ${attachment.name}`}
+                    title={`Remove ${attachment.name}`}
+                  >
+                    <X size={11} />
+                  </button>
+                </span>
+              ))}
+              {attachmentError && <span className="composer-attachment-error" role="status">{attachmentError}</span>}
+            </div>
+          )}
           <textarea
             ref={textareaRef}
             rows={1}
@@ -206,7 +311,7 @@ export function Copilot({ messages, thinking, status, open, onSend, onResetChat,
             onKeyDown={(event) => {
               if (event.key === 'Enter' && !event.shiftKey) {
                 event.preventDefault();
-                send(input);
+                send(input, true);
               }
             }}
             placeholder={thinking ? 'Forma is working…' : 'Describe a model or an edit…'}
@@ -215,6 +320,20 @@ export function Copilot({ messages, thinking, status, open, onSend, onResetChat,
             maxLength={1200}
           />
           <div className="composer-row">
+            <input
+              ref={fileInputRef}
+              type="file"
+              className="composer-file-input"
+              multiple
+              accept="image/*,.txt,.md,.json,.csv,.tsv,.log,.ts,.tsx,.js,.jsx,.py,.css,.html,.xml,.yml,.yaml,.toml,.ini,.sh,.sql,.obj,.mtl,.usda,.gltf"
+              onChange={(event) => {
+                if (event.target.files) void addFiles(event.target.files);
+                event.target.value = '';
+              }}
+            />
+            <button type="button" className="attach-btn" onClick={() => fileInputRef.current?.click()} disabled={thinking} title="Attach images or files" aria-label="Attach images or files">
+              <Paperclip size={14} />
+            </button>
             <button type="button" className="lucky-btn" onClick={surprise} disabled={thinking}>
               <Dices size={14} /> Surprise me
             </button>
@@ -222,7 +341,7 @@ export function Copilot({ messages, thinking, status, open, onSend, onResetChat,
             <button
               type="submit"
               className="send-btn"
-              disabled={thinking || !input.trim()}
+              disabled={thinking || (!input.trim() && attachments.length === 0)}
               aria-label="Send message"
               title="Send message"
             >
