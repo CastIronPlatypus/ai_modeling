@@ -33,8 +33,8 @@ Each account can pick an AI provider in **Account settings**: Auto (server defau
 - **Inspector:** color swatches and custom color, material presets (Matte, Plastic, Metal, Glass, Glow), numeric position/rotation/scale, duplicate and delete.
 - **Scene panel:** outliner, add-shape tray (box, sphere, cylinder, cone, torus, capsule, wedge).
 - **History:** undo/redo buttons and `Cmd/Ctrl+Z` / `Shift+Cmd/Ctrl+Z`. `Delete`/`Backspace` removes the selected part. `Esc` clears selection and closes panels.
-- **Model gallery:** the **Models** button in the top bar opens a gallery of the 9 built-in starter models with a live 3D preview. **Use this model** loads it into the scene.
-- **Accounts:** the account button in the top bar switches between local accounts, opens account settings and shows the theme control. **Account settings** lets you create an account, edit its profile, choose its AI provider and set its theme. Each account keeps its own scene, chat history, theme and AI provider in this browser. Accounts have no password and do not sync between browsers.
+- **Model gallery:** click the **forma** link in the top left to leave the studio and see all your models as 3D preview cards. Click a card to open that model in the studio. Click the big **New model** plus card to start a new empty model in the studio. Click **forma** again (or press `Esc`) to go back to the studio. Each account can hold up to 24 models.
+- **Accounts:** the account button in the top bar switches between local accounts, opens account settings and shows the theme control. **Account settings** lets you create an account, edit its profile, choose its AI provider and set its theme. Each account keeps its own models, chat history, theme and AI provider in this browser. Accounts have no password and do not sync between browsers.
 - **Theme:** System (follows the OS light/dark setting), Light or Dark. Set it per account in the account menu or account settings, or click the theme icon in the top bar to cycle.
 - **Export:** binary glTF (`.glb`) for Blender, web and AR, or scene JSON with parts, colors and transforms.
 - **Responsive:** on narrow screens the scene and copilot panels become drawers, toggled from the top bar.
@@ -44,9 +44,9 @@ Each account can pick an AI provider in **Account settings**: Auto (server defau
 ```
 src/
   App.tsx                 studio state, history, chat, export, shortcuts
-  components/             Viewport, TopBar, Sidebar, Copilot, ShapeGlyph
+  components/             Viewport, TopBar, Sidebar, Copilot, Gallery, AccountModal, ShapeGlyph
   scene/                  types, presets, operations, localEngine
-  lib/                    download helpers
+  lib/                    accounts, theme, download helpers
   styles.css              design system and responsive layout
 server/
   schema.ts               structured AI output schema
@@ -57,5 +57,5 @@ vite.config.ts            dev server plus /api/chat middleware
 
 ## Notes
 
-- Accounts, scenes and chat history are saved in browser `localStorage` under `forma.accounts.v1`. The first visit creates a local Guest account with the starter rocket. Reloading restores the active account.
+- Accounts, models, scenes and chat history are saved in browser `localStorage` under `forma.accounts.v1`. The first visit creates a local Guest account with the starter rocket. Reloading restores the active account and model.
 - Without a cloud key, freeform prompts outside the local engine's vocabulary get a short explanation and suggested prompts.

@@ -5,7 +5,6 @@ import {
   ChevronDown,
   Download,
   Layers,
-  LayoutGrid,
   LoaderCircle,
   Monitor,
   Moon,
@@ -23,6 +22,8 @@ import { nextThemePref, themeLabel } from '../lib/theme';
 import { ThemePicker } from './AccountModal';
 
 interface TopBarProps {
+  view: 'studio' | 'gallery';
+  onBrandClick: () => void;
   projectName: string;
   onProjectNameChange: (name: string) => void;
   canUndo: boolean;
@@ -38,13 +39,14 @@ interface TopBarProps {
   accounts: Account[];
   activeAccount: Account;
   onSwitchAccount: (id: string) => void;
-  onOpenGallery: () => void;
   onOpenAccountSettings: () => void;
   themePref: ThemePref;
   onThemeChange: (pref: ThemePref) => void;
 }
 
 export function TopBar({
+  view,
+  onBrandClick,
   projectName,
   onProjectNameChange,
   canUndo,
@@ -60,7 +62,6 @@ export function TopBar({
   accounts,
   activeAccount,
   onSwitchAccount,
-  onOpenGallery,
   onOpenAccountSettings,
   themePref,
   onThemeChange,
@@ -89,7 +90,13 @@ export function TopBar({
 
   return (
     <header className="topbar">
-      <div className="brand" aria-label="Forma, AI 3D studio">
+      <button
+        type="button"
+        className="brand"
+        onClick={onBrandClick}
+        title={view === 'gallery' ? 'Back to studio' : 'Open your models'}
+        aria-label={view === 'gallery' ? 'Back to studio' : 'Open your models'}
+      >
         <span className="brand-mark" aria-hidden="true">
           <svg viewBox="0 0 32 32" width="19" height="19" fill="none">
             <path d="M16 5.5 26 11.2v9.6L16 26.5 6 20.8v-9.6L16 5.5Z" stroke="currentColor" strokeWidth="2.3" strokeLinejoin="round" />
@@ -98,42 +105,43 @@ export function TopBar({
         </span>
         <span className="brand-word">forma</span>
         <span className="brand-tag">3D</span>
-      </div>
+      </button>
 
-      <span className="topbar-divider" aria-hidden="true" />
+      {view === 'studio' ? (
+        <>
+          <span className="topbar-divider" aria-hidden="true" />
 
-      <input
-        className="project-name"
-        value={projectName}
-        onChange={(event) => onProjectNameChange(event.target.value)}
-        onBlur={() => {
-          if (!projectName.trim()) onProjectNameChange('Untitled model');
-        }}
-        onKeyDown={(event) => {
-          if (event.key === 'Enter') event.currentTarget.blur();
-        }}
-        maxLength={40}
-        aria-label="Project name"
-        spellCheck={false}
-      />
+          <input
+            className="project-name"
+            value={projectName}
+            onChange={(event) => onProjectNameChange(event.target.value)}
+            onBlur={() => {
+              if (!projectName.trim()) onProjectNameChange('Untitled model');
+            }}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter') event.currentTarget.blur();
+            }}
+            maxLength={40}
+            aria-label="Project name"
+            spellCheck={false}
+          />
 
-      <div className="history-group" role="group" aria-label="History">
-        <button type="button" className="icon-btn" onClick={onUndo} disabled={!canUndo || busy} title="Undo (Ctrl/Cmd + Z)" aria-label="Undo">
-          <Undo2 size={16} />
-        </button>
-        <button type="button" className="icon-btn" onClick={onRedo} disabled={!canRedo || busy} title="Redo (Ctrl/Cmd + Shift + Z)" aria-label="Redo">
-          <Redo2 size={16} />
-        </button>
-      </div>
+          <div className="history-group" role="group" aria-label="History">
+            <button type="button" className="icon-btn" onClick={onUndo} disabled={!canUndo || busy} title="Undo (Ctrl/Cmd + Z)" aria-label="Undo">
+              <Undo2 size={16} />
+            </button>
+            <button type="button" className="icon-btn" onClick={onRedo} disabled={!canRedo || busy} title="Redo (Ctrl/Cmd + Shift + Z)" aria-label="Redo">
+              <Redo2 size={16} />
+            </button>
+          </div>
+        </>
+      ) : (
+        <span className="gallery-crumb">Your models</span>
+      )}
 
       <div className="topbar-spacer" />
 
       <div className="top-actions" ref={actionsRef}>
-        <button type="button" className="models-btn" onClick={onOpenGallery} title="Model gallery" aria-label="Open model gallery" disabled={busy}>
-          <LayoutGrid size={15} />
-          <span>Models</span>
-        </button>
-
         <button
           type="button"
           className="icon-btn theme-cycle-btn"
@@ -213,62 +221,66 @@ export function TopBar({
           )}
         </div>
 
-        <button type="button" className="icon-btn topbar-toggle scene-toggle" onClick={onToggleScene} title="Scene and properties" aria-label="Toggle scene panel">
-          <PanelLeft size={17} />
-        </button>
-        <button type="button" className="icon-btn topbar-toggle chat-toggle" onClick={onToggleChat} title="AI copilot" aria-label="Toggle copilot panel">
-          <Sparkles size={17} />
-        </button>
+        {view === 'studio' && (
+          <>
+            <button type="button" className="icon-btn topbar-toggle scene-toggle" onClick={onToggleScene} title="Scene and properties" aria-label="Toggle scene panel">
+              <PanelLeft size={17} />
+            </button>
+            <button type="button" className="icon-btn topbar-toggle chat-toggle" onClick={onToggleChat} title="AI copilot" aria-label="Toggle copilot panel">
+              <Sparkles size={17} />
+            </button>
 
-        <div className="export-wrap">
-          <button
-            type="button"
-            className="export-btn"
-            onClick={() => setOpenMenu((menu) => (menu === 'export' ? null : 'export'))}
-            aria-haspopup="menu"
-            aria-expanded={openMenu === 'export'}
-          >
-            {exporting ? <LoaderCircle size={15} className="spin" /> : <Download size={15} />}
-            <span>{exporting ? 'Exporting…' : 'Export'}</span>
-            <ChevronDown size={14} className={openMenu === 'export' ? 'chevron-open' : ''} />
-          </button>
-          {openMenu === 'export' && (
-            <div className="export-menu" role="menu" aria-label="Export options">
+            <div className="export-wrap">
               <button
                 type="button"
-                role="menuitem"
-                className="export-item"
-                disabled={exporting}
-                onClick={() => {
-                  setOpenMenu(null);
-                  onExportGLB();
-                }}
+                className="export-btn"
+                onClick={() => setOpenMenu((menu) => (menu === 'export' ? null : 'export'))}
+                aria-haspopup="menu"
+                aria-expanded={openMenu === 'export'}
               >
-                <span className="export-item-icon"><Box size={16} /></span>
-                <span>
-                  <strong>GLB model</strong>
-                  <small>For Blender, web and AR</small>
-                </span>
+                {exporting ? <LoaderCircle size={15} className="spin" /> : <Download size={15} />}
+                <span>{exporting ? 'Exporting…' : 'Export'}</span>
+                <ChevronDown size={14} className={openMenu === 'export' ? 'chevron-open' : ''} />
               </button>
-              <button
-                type="button"
-                role="menuitem"
-                className="export-item"
-                disabled={exporting}
-                onClick={() => {
-                  setOpenMenu(null);
-                  onExportJSON();
-                }}
-              >
-                <span className="export-item-icon"><Layers size={16} /></span>
-                <span>
-                  <strong>Scene JSON</strong>
-                  <small>Parts, colors and transforms</small>
-                </span>
-              </button>
+              {openMenu === 'export' && (
+                <div className="export-menu" role="menu" aria-label="Export options">
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="export-item"
+                    disabled={exporting}
+                    onClick={() => {
+                      setOpenMenu(null);
+                      onExportGLB();
+                    }}
+                  >
+                    <span className="export-item-icon"><Box size={16} /></span>
+                    <span>
+                      <strong>GLB model</strong>
+                      <small>For Blender, web and AR</small>
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="export-item"
+                    disabled={exporting}
+                    onClick={() => {
+                      setOpenMenu(null);
+                      onExportJSON();
+                    }}
+                  >
+                    <span className="export-item-icon"><Layers size={16} /></span>
+                    <span>
+                      <strong>Scene JSON</strong>
+                      <small>Parts, colors and transforms</small>
+                    </span>
+                  </button>
+                </div>
+              )}
             </div>
-          )}
-        </div>
+          </>
+        )}
       </div>
     </header>
   );

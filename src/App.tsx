@@ -20,19 +20,21 @@ import { Gallery } from './components/Gallery';
 import { Sidebar } from './components/Sidebar';
 import { TopBar } from './components/TopBar';
 import { Viewport, type ViewportHandle } from './components/Viewport';
-import type { Account, AccountStore } from './lib/accounts';
+import type { Account, AccountStore, ModelDoc, StoredMessage } from './lib/accounts';
 import {
+  MAX_MODELS,
   addAccount,
+  addModel,
   greetingMessage,
   loadStore,
   saveStore,
   updateAccount,
+  updateModel,
   withActiveAccount,
 } from './lib/accounts';
 import { downloadBlob, slugify } from './lib/download';
 import type { ResolvedTheme, ThemePref } from './lib/theme';
 import { applyTheme, resolveTheme, watchSystemTheme } from './lib/theme';
-import type { PresetTemplate } from './scene/presets';
 import type {
   AiProviderPref,
   ChatResponse,
@@ -116,18 +118,20 @@ function projectNameFromPrompt(prompt: string): string {
 export default function App() {
   const [store, setStore] = useState<AccountStore>(() => loadStore());
   const activeAccount = store.accounts.find((account) => account.id === store.activeId) ?? (store.accounts[0] as Account);
-  const [scene, setScene] = useState<SceneObject[]>(() => activeAccount.scene);
+  const [activeModelId, setActiveModelId] = useState(() => activeAccount.activeModelId);
+  const initialModel = activeAccount.models.find((model) => model.id === activeAccount.activeModelId) ?? (activeAccount.models[0] as ModelDoc);
+  const [scene, setScene] = useState<SceneObject[]>(() => initialModel.scene);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [tool, setTool] = useState<Tool>('select');
   const [renderMode, setRenderMode] = useState<RenderMode>('studio');
   const [showGrid, setShowGrid] = useState(true);
   const [frameSignal, setFrameSignal] = useState(0);
-  const [projectName, setProjectName] = useState(activeAccount.projectName);
-  const [messages, setMessages] = useState<UiMessage[]>(() => activeAccount.messages as UiMessage[]);
+  const [projectName, setProjectName] = useState(initialModel.name);
+  const [messages, setMessages] = useState<UiMessage[]>(() => initialModel.messages as UiMessage[]);
   const [themePref, setThemePref] = useState<ThemePref>(activeAccount.theme);
   const [aiProvider, setAiProvider] = useState<AiProviderPref>(activeAccount.aiProvider);
   const [resolvedTheme, setResolvedTheme] = useState<ResolvedTheme>(() => resolveTheme(activeAccount.theme));
-  const [galleryOpen, setGalleryOpen] = useState(false);
+  const [view, setView] = useState<'studio' | 'gallery'>('studio');
   const [accountModalOpen, setAccountModalOpen] = useState(false);
   const [thinking, setThinking] = useState(false);
   const [serverStatus, setServerStatus] = useState<ServerStatus | null>(null);
@@ -140,6 +144,8 @@ export default function App() {
 
   const sceneRef = useRef(scene);
   sceneRef.current = scene;
+  const activeModelIdRef = useRef(activeModelId);
+  activeModelIdRef.current = activeModelId;
   const selectedRef = useRef(selectedId);
   selectedRef.current = selectedId;
   const messagesRef = useRef(messages);
@@ -176,20 +182,19 @@ export default function App() {
 
   const activeAccountId = store.activeId;
 
-  // Keep the active account in sync with the live studio state.
+  // Keep the active account and model in sync with the live studio state.
   useEffect(() => {
     setStore((prev) => {
-      const next = updateAccount(prev, activeAccountId, {
+      let next = updateAccount(prev, activeAccountId, { theme: themePref, aiProvider });
+      next = updateModel(next, activeAccountId, activeModelId, {
+        name: projectName,
         scene,
-        projectName,
-        messages: messages as UiMessage[],
-        theme: themePref,
-        aiProvider,
+        messages: messages as StoredMessage[],
       });
       if (next !== prev) saveStore(next);
       return next;
     });
-  }, [activeAccountId, scene, projectName, messages, themePref, aiProvider]);
+  }, [activeAccountId, activeModelId, scene, projectName, messages, themePref, aiProvider]);
 
   // Apply the resolved theme and follow system changes when set to System.
   useEffect(() => {
@@ -373,28 +378,28 @@ export default function App() {
     setMessages([{ id: 'greeting', role: 'assistant', content: greetingMessage().content }]);
   }, []);
 
-  const snapshotAccount = useCallback(() => ({
-    scene: sceneRef.current,
-    projectName: projectNameRef.current,
-    messages: messagesRef.current,
-    theme: themePrefRef.current,
-    aiProvider: aiProviderRef.current,
-  }), []);
+  const snapshotStore = useCallback((currentStore: AccountStore) => {
+    let next = updateAccount(currentStore, currentStore.activeId, {
+      theme: themePrefRef.current,
+      aiProvider: aiProviderRef.current,
+    });
+    next = updateModel(next, next.activeId, activeModelIdRef.current, {
+      name: projectNameRef.current,
+      scene: sceneRef.current,
+      messages: messagesRef.current as StoredMessage[],
+    });
+    return next;
+  }, []);
 
-  const activateAccount = useCallback((nextStore: AccountStore, target: Account, toastText?: string) => {
-    storeRef.current = nextStore;
-    setStore(nextStore);
-    saveStore(nextStore);
-    sceneRef.current = target.scene;
-    setScene(target.scene);
-    projectNameRef.current = target.projectName;
-    setProjectName(target.projectName);
-    messagesRef.current = target.messages as UiMessage[];
-    setMessages(target.messages as UiMessage[]);
-    themePrefRef.current = target.theme;
-    setThemePref(target.theme);
-    aiProviderRef.current = target.aiProvider;
-    setAiProvider(target.aiProvider);
+  const loadModel = useCallback((model: ModelDoc) => {
+    sceneRef.current = model.scene;
+    setScene(model.scene);
+    projectNameRef.current = model.name;
+    setProjectName(model.name);
+    messagesRef.current = model.messages as UiMessage[];
+    setMessages(model.messages as UiMessage[]);
+    activeModelIdRef.current = model.id;
+    setActiveModelId(model.id);
     pastRef.current = [];
     futureRef.current = [];
     dragStartRef.current = null;
@@ -402,32 +407,43 @@ export default function App() {
     setSelectedId(null);
     setTool('select');
     setFrameSignal((count) => count + 1);
+  }, [syncHistory]);
+
+  const activateAccount = useCallback((nextStore: AccountStore, target: Account, toastText?: string) => {
+    storeRef.current = nextStore;
+    setStore(nextStore);
+    saveStore(nextStore);
+    const model = target.models.find((item) => item.id === target.activeModelId) ?? (target.models[0] as ModelDoc);
+    if (model) loadModel(model);
+    themePrefRef.current = target.theme;
+    setThemePref(target.theme);
+    aiProviderRef.current = target.aiProvider;
+    setAiProvider(target.aiProvider);
     if (toastText) showToast(toastText);
-  }, [showToast, syncHistory]);
+  }, [loadModel, showToast]);
 
   const handleSwitchAccount = useCallback((id: string) => {
     if (thinkingRef.current) return;
     const currentStore = storeRef.current;
     if (id === currentStore.activeId) return;
-    const target = currentStore.accounts.find((account) => account.id === id);
+    const saved = snapshotStore(currentStore);
+    const target = saved.accounts.find((account) => account.id === id);
     if (!target) return;
-    const saved = updateAccount(currentStore, currentStore.activeId, snapshotAccount());
     activateAccount(withActiveAccount(saved, id), target, `Switched to ${target.name}.`);
-  }, [activateAccount, snapshotAccount]);
+  }, [activateAccount, snapshotStore]);
 
   const handleCreateAccount = useCallback((name: string, email: string) => {
     if (thinkingRef.current) return;
     const cleanName = name.trim().slice(0, 40);
     if (!cleanName) return;
-    const currentStore = storeRef.current;
-    const saved = updateAccount(currentStore, currentStore.activeId, snapshotAccount());
+    const saved = snapshotStore(storeRef.current);
     const created = addAccount(saved, cleanName, email.trim().slice(0, 80));
     if (!created) {
       showToast('This browser is at the account limit.');
       return;
     }
     activateAccount(created.store, created.account, `Created account ${created.account.name}.`);
-  }, [activateAccount, showToast, snapshotAccount]);
+  }, [activateAccount, showToast, snapshotStore]);
 
   const handleUpdateAccount = useCallback((patch: { name?: string; email?: string; theme?: ThemePref; aiProvider?: AiProviderPref }) => {
     if (thinkingRef.current) return;
@@ -435,7 +451,7 @@ export default function App() {
     if (patch.name !== undefined && patch.name.trim()) profile.name = patch.name.trim().slice(0, 40);
     if (patch.email !== undefined) profile.email = patch.email.trim().slice(0, 80);
     if (profile.name !== undefined || profile.email !== undefined) {
-      const saved = updateAccount(storeRef.current, storeRef.current.activeId, snapshotAccount());
+      const saved = snapshotStore(storeRef.current);
       const nextStore = updateAccount(saved, saved.activeId, profile);
       storeRef.current = nextStore;
       setStore(nextStore);
@@ -450,27 +466,56 @@ export default function App() {
       aiProviderRef.current = patch.aiProvider;
       setAiProvider(patch.aiProvider);
     }
-  }, [showToast, snapshotAccount]);
+  }, [showToast, snapshotStore]);
 
-  const handlePickPreset = useCallback((preset: PresetTemplate) => {
+  const handleOpenGallery = useCallback(() => {
     if (thinkingRef.current) return;
-    const parts = preset.build();
-    applyChatScene(parts);
-    setSelectedId(null);
-    setTool('select');
-    setProjectName(preset.label);
-    setGalleryOpen(false);
-    setFrameSignal((count) => count + 1);
-    setMessages((prev) => [
-      ...prev,
-      {
-        id: newId('msg'),
-        role: 'assistant',
-        content: `Loaded the ${preset.label.toLowerCase()} from the gallery — ${parts.length} parts. Tell me what to change.`,
-      },
-    ]);
-    showToast(`Loaded ${preset.label}.`);
-  }, [applyChatScene, showToast]);
+    setView('gallery');
+    setSceneOpen(false);
+    setChatOpen(false);
+  }, []);
+
+  const handleCloseGallery = useCallback(() => {
+    if (thinkingRef.current) return;
+    setView('studio');
+  }, []);
+
+  const handleOpenModel = useCallback((modelId: string) => {
+    if (thinkingRef.current) return;
+    const saved = snapshotStore(storeRef.current);
+    const account = saved.accounts.find((item) => item.id === saved.activeId);
+    const target = account?.models.find((model) => model.id === modelId);
+    if (!account || !target) return;
+    const nextStore: AccountStore = {
+      ...saved,
+      accounts: saved.accounts.map((item) => (item.id === account.id ? { ...item, activeModelId: target.id } : item)),
+    };
+    storeRef.current = nextStore;
+    setStore(nextStore);
+    saveStore(nextStore);
+    loadModel(target);
+    setView('studio');
+    setSceneOpen(false);
+    setChatOpen(false);
+  }, [loadModel, snapshotStore]);
+
+  const handleNewModel = useCallback(() => {
+    if (thinkingRef.current) return;
+    const saved = snapshotStore(storeRef.current);
+    const created = addModel(saved, saved.activeId);
+    if (!created) {
+      showToast(`This account has reached the limit of ${MAX_MODELS} models.`);
+      return;
+    }
+    storeRef.current = created.store;
+    setStore(created.store);
+    saveStore(created.store);
+    loadModel(created.model);
+    setView('studio');
+    setSceneOpen(false);
+    setChatOpen(false);
+    showToast('Started a new model.');
+  }, [loadModel, showToast, snapshotStore]);
 
   const sendMessage = useCallback(async (text: string) => {
     const clean = text.trim();
@@ -569,11 +614,12 @@ export default function App() {
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (galleryOpen || accountModalOpen) {
-        if (event.key === 'Escape') {
-          setGalleryOpen(false);
-          setAccountModalOpen(false);
-        }
+      if (accountModalOpen) {
+        if (event.key === 'Escape') setAccountModalOpen(false);
+        return;
+      }
+      if (view === 'gallery') {
+        if (event.key === 'Escape') setView('studio');
         return;
       }
       const target = event.target as HTMLElement | null;
@@ -609,7 +655,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [accountModalOpen, galleryOpen, handleDeleteObject, redo, undo]);
+  }, [accountModalOpen, view, handleDeleteObject, redo, undo]);
 
   const setQuickTool = (next: Tool) => {
     if (thinkingRef.current) return;
@@ -619,6 +665,8 @@ export default function App() {
   return (
     <div className="app">
       <TopBar
+        view={view}
+        onBrandClick={view === 'gallery' ? handleCloseGallery : handleOpenGallery}
         projectName={projectName}
         onProjectNameChange={setProjectName}
         canUndo={canUndo}
@@ -634,12 +682,21 @@ export default function App() {
         accounts={store.accounts}
         activeAccount={activeAccount}
         onSwitchAccount={handleSwitchAccount}
-        onOpenGallery={() => { if (!thinkingRef.current) setGalleryOpen(true); }}
         onOpenAccountSettings={() => { if (!thinkingRef.current) setAccountModalOpen(true); }}
         themePref={themePref}
         onThemeChange={(pref) => handleUpdateAccount({ theme: pref })}
       />
 
+      {view === 'gallery' ? (
+        <Gallery
+          models={activeAccount.models}
+          activeModelId={activeModelId}
+          theme={resolvedTheme}
+          busy={thinking}
+          onOpenModel={handleOpenModel}
+          onNewModel={handleNewModel}
+        />
+      ) : (
       <div className="workspace">
         <Sidebar
           objects={scene}
@@ -746,8 +803,7 @@ export default function App() {
           />
         )}
       </div>
-
-      <Gallery open={galleryOpen} theme={resolvedTheme} onClose={() => setGalleryOpen(false)} onPick={handlePickPreset} />
+      )}
 
       <AccountModal
         open={accountModalOpen}

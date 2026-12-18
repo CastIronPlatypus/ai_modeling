@@ -1,32 +1,39 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
 import { Canvas, useThree } from '@react-three/fiber';
-import { ContactShadows, OrbitControls } from '@react-three/drei';
 import * as THREE from 'three';
-import type { OrbitControls as OrbitControlsImpl } from 'three-stdlib';
-import { Box, Sparkles, X } from 'lucide-react';
+import { Box, Plus } from 'lucide-react';
+import type { ModelDoc } from '../lib/accounts';
 import type { ResolvedTheme } from '../lib/theme';
-import { PRESETS, type PresetTemplate } from '../scene/presets';
-import type { ShapeKind } from '../scene/types';
+import type { SceneObject, ShapeKind } from '../scene/types';
 import { createGeometry } from './Viewport';
 
 interface GalleryProps {
-  open: boolean;
+  models: ModelDoc[];
+  activeModelId: string;
   theme: ResolvedTheme;
-  onClose: () => void;
-  onPick: (preset: PresetTemplate) => void;
+  busy: boolean;
+  onOpenModel: (id: string) => void;
+  onNewModel: () => void;
 }
 
+const geometryCache = new Map<ShapeKind, THREE.BufferGeometry>();
+
 function PreviewGeometry({ shape }: { shape: ShapeKind }) {
-  const geometry = useMemo(() => createGeometry(shape), [shape]);
-  useEffect(() => () => geometry.dispose(), [geometry]);
+  const geometry = useMemo(() => {
+    let cached = geometryCache.get(shape);
+    if (!cached) {
+      cached = createGeometry(shape);
+      geometryCache.set(shape, cached);
+    }
+    return cached;
+  }, [shape]);
   return <primitive object={geometry} attach="geometry" />;
 }
 
-function GalleryScene({ preset, theme }: { preset: PresetTemplate; theme: ResolvedTheme }) {
-  const objects = useMemo(() => preset.build(), [preset]);
+function ModelPreview({ objects, theme }: { objects: SceneObject[]; theme: ResolvedTheme }) {
   const groupRef = useRef<THREE.Group>(null);
-  const controlsRef = useRef<OrbitControlsImpl>(null);
   const camera = useThree((state) => state.camera);
+  const invalidate = useThree((state) => state.invalidate);
   const isLight = theme === 'light';
 
   useEffect(() => {
@@ -43,11 +50,8 @@ function GalleryScene({ preset, theme }: { preset: PresetTemplate; theme: Resolv
     perspective.near = Math.max(0.05, distance / 100);
     perspective.far = Math.max(200, distance * 8);
     perspective.updateProjectionMatrix();
-    if (controlsRef.current) {
-      controlsRef.current.target.copy(sphere.center);
-      controlsRef.current.update();
-    }
-  }, [preset, camera]);
+    invalidate();
+  }, [objects, camera, invalidate]);
 
   return (
     <>
@@ -83,118 +87,81 @@ function GalleryScene({ preset, theme }: { preset: PresetTemplate; theme: Resolv
           </mesh>
         ))}
       </group>
-
-      <ContactShadows
-        position={[0, 0.004, 0]}
-        opacity={isLight ? 0.3 : 0.48}
-        scale={22}
-        blur={2.4}
-        far={5}
-        resolution={256}
-        color="#000000"
-      />
-
-      <OrbitControls
-        ref={controlsRef}
-        makeDefault
-        enablePan={false}
-        enableDamping={false}
-        rotateSpeed={0.8}
-        zoomSpeed={0.8}
-        minDistance={1.5}
-        maxDistance={80}
-        maxPolarAngle={Math.PI / 2 - 0.05}
-      />
     </>
   );
 }
 
-export function Gallery({ open, theme, onClose, onPick }: GalleryProps) {
-  const [selectedId, setSelectedId] = useState(PRESETS[0]?.id ?? 'rocket');
-  const selected = PRESETS.find((preset) => preset.id === selectedId) ?? PRESETS[0];
-  const counts = useMemo<Record<string, number>>(() => {
-    const out: Record<string, number> = {};
-    for (const preset of PRESETS) out[preset.id] = preset.build().length;
-    return out;
-  }, []);
-
-  useEffect(() => {
-    if (!open) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, onClose]);
-
-  if (!open || !selected) return null;
+export function Gallery({ models, activeModelId, theme, busy, onOpenModel, onNewModel }: GalleryProps) {
+  const sorted = useMemo(
+    () => [...models].sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : a.updatedAt > b.updatedAt ? -1 : 0)),
+    [models],
+  );
 
   return (
-    <div
-      className="modal-backdrop"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget) onClose();
-      }}
-    >
-      <section className="modal gallery-modal" role="dialog" aria-modal="true" aria-label="Model gallery">
-        <header className="modal-head">
+    <main className="gallery-view" aria-label="Your models">
+      <div className="gallery-inner">
+        <header className="gallery-head">
           <div>
             <p className="eyebrow">Model gallery</p>
-            <h2>Start from a ready-made model</h2>
+            <h1>Your models</h1>
+            <p className="gallery-sub">Open a model to keep working on it, or start a new one.</p>
           </div>
-          <button type="button" className="icon-btn" onClick={onClose} aria-label="Close gallery" title="Close gallery">
-            <X size={16} />
-          </button>
         </header>
 
-        <div className="gallery-body">
-          <div className="gallery-list" role="listbox" aria-label="Models">
-            {PRESETS.map((preset) => {
-              const active = preset.id === selected.id;
-              return (
+        <div className="gallery-grid">
+          <button
+            type="button"
+            className="new-model-card"
+            onClick={onNewModel}
+            disabled={busy}
+            title="Start a new model"
+            aria-label="Start a new model"
+          >
+            <span className="new-model-plus" aria-hidden="true"><Plus size={38} strokeWidth={2.4} /></span>
+            <span className="new-model-title">New model</span>
+            <span className="new-model-sub">Start with an empty stage</span>
+          </button>
+
+          {sorted.map((model) => {
+            const active = model.id === activeModelId;
+            return (
+              <article key={model.id} className={`model-card ${active ? 'is-active' : ''}`}>
                 <button
-                  key={preset.id}
                   type="button"
-                  role="option"
-                  aria-selected={active}
-                  className={`gallery-item ${active ? 'is-active' : ''}`}
-                  onClick={() => setSelectedId(preset.id)}
+                  className="model-card-open"
+                  onClick={() => onOpenModel(model.id)}
+                  disabled={busy}
+                  title={`Open ${model.name}`}
+                  aria-label={`Open ${model.name} in the studio`}
                 >
-                  <span className="gallery-item-icon"><Box size={16} /></span>
-                  <span className="gallery-item-text">
-                    <strong>{preset.label}</strong>
-                    <small>{counts[preset.id] ?? 0} parts</small>
+                  <span className="model-card-stage">
+                    <Canvas
+                      key={theme}
+                      className="model-card-canvas"
+                      frameloop="demand"
+                      dpr={[1, 1.5]}
+                      gl={{ antialias: true, alpha: true }}
+                      camera={{ fov: 36, near: 0.1, far: 200, position: [6, 5, 8] }}
+                    >
+                      <ModelPreview objects={model.scene} theme={theme} />
+                    </Canvas>
+                    {model.scene.length === 0 && (
+                      <span className="model-card-empty" aria-hidden="true"><Box size={22} /></span>
+                    )}
+                  </span>
+                  <span className="model-card-meta">
+                    <strong>{model.name}</strong>
+                    <small>
+                      {model.scene.length} {model.scene.length === 1 ? 'part' : 'parts'}
+                      {active ? ' · Open in studio' : ''}
+                    </small>
                   </span>
                 </button>
-              );
-            })}
-            <p className="gallery-note">Built-in starter models. Load one, then edit it by hand or ask Copilot for changes.</p>
-          </div>
-
-          <div className="gallery-preview">
-            <div className="gallery-stage">
-              <Canvas
-                className="gallery-canvas"
-                dpr={[1, 1.75]}
-                gl={{ antialias: true, alpha: true }}
-                camera={{ fov: 36, near: 0.1, far: 200, position: [6, 5, 8] }}
-              >
-                <GalleryScene preset={selected} theme={theme} />
-              </Canvas>
-            </div>
-            <div className="gallery-meta">
-              <div>
-                <h3>{selected.label}</h3>
-                <p>{counts[selected.id] ?? 0} parts · drag to orbit · scroll to zoom</p>
-              </div>
-              <button type="button" className="export-btn gallery-use" onClick={() => onPick(selected)}>
-                <Sparkles size={15} />
-                <span>Use this model</span>
-              </button>
-            </div>
-          </div>
+              </article>
+            );
+          })}
         </div>
-      </section>
-    </div>
+      </div>
+    </main>
   );
 }
