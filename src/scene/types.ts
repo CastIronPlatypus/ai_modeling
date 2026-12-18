@@ -73,4 +73,9 @@ export interface ServerStatus {
   available?: AiProviderOption[];
 }
 
+export type ChatStreamEvent =
+  | ({ type: 'step' } & ChatResponse)
+  | { type: 'done' }
+  | { type: 'error'; error: string };
+
 export const MAX_OBJECTS = 180;

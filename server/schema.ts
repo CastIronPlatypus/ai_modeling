@@ -31,4 +31,5 @@ export const AiResultSchema = z.object({
   reply: z.string(),
   operations: z.array(OperationSchema).max(70),
   suggestions: z.array(z.string()).max(4),
+  done: z.boolean(),
 });

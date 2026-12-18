@@ -42,6 +42,7 @@ import { applyTheme, resolveTheme, watchSystemTheme } from '../lib/theme';
 import type {
   AiProviderPref,
   ChatResponse,
+  ChatStreamEvent,
   ChatTurn,
   ObjectDraft,
   RenderMode,
@@ -750,16 +751,71 @@ export function Studio({ user, initialWorkspace, onLogout }: StudioProps) {
         }
         throw new Error(detail);
       }
-      const data = (await res.json()) as ChatResponse;
-      applyChatScene(data.scene);
-      setSelectedId(data.selectedId);
-      setMessages((prev) => [
-        ...prev,
-        { id: newId('msg'), role: 'assistant', content: data.reply, changes: data.changes, mode: data.mode, suggestions: data.suggestions },
-      ]);
-      setServerStatus((prev) => prev ?? { mode: 'ai', provider: 'AI model', model: '' });
-      if (data.changes.some((change) => /^(Built|Rebuilt|Added)/.test(change))) setFrameSignal((n) => n + 1);
-      if (data.changes.some((change) => /^(Built|Rebuilt)/.test(change))) setProjectName(projectNameFromPrompt(clean));
+      let receivedStep = false;
+      let renamed = false;
+      const handleEvent = (event: ChatStreamEvent) => {
+        if (event.type === 'error') throw new Error(event.error);
+        if (event.type !== 'step') return;
+        receivedStep = true;
+        applyChatScene(event.scene);
+        setSelectedId(event.selectedId);
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: newId('msg'),
+            role: 'assistant',
+            content: event.reply,
+            changes: event.changes,
+            mode: event.mode,
+            suggestions: event.suggestions.length > 0 ? event.suggestions : undefined,
+          },
+        ]);
+        setServerStatus((prev) => prev ?? { mode: 'ai', provider: 'AI model', model: '' });
+        if (event.changes.some((change) => /^(Built|Rebuilt|Added)/.test(change))) setFrameSignal((n) => n + 1);
+        if (!renamed && event.changes.some((change) => /^(Built|Rebuilt)/.test(change))) {
+          renamed = true;
+          setProjectName(projectNameFromPrompt(clean));
+        }
+      };
+      const contentType = res.headers.get('content-type') ?? '';
+      if (contentType.includes('application/x-ndjson') && res.body) {
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+        let streamError: unknown = null;
+        try {
+          for (;;) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            buffer += decoder.decode(value, { stream: true });
+            let breakLine = buffer.indexOf('\n');
+            while (breakLine >= 0) {
+              const line = buffer.slice(0, breakLine).trim();
+              buffer = buffer.slice(breakLine + 1);
+              if (line) {
+                try {
+                  handleEvent(JSON.parse(line) as ChatStreamEvent);
+                } catch (error) {
+                  streamError = error;
+                  await reader.cancel().catch(() => undefined);
+                  break;
+                }
+              }
+              breakLine = buffer.indexOf('\n');
+            }
+            if (streamError) break;
+          }
+        } finally {
+          reader.releaseLock();
+        }
+        if (streamError) throw streamError;
+        const tail = `${buffer}${decoder.decode()}`.trim();
+        if (tail) handleEvent(JSON.parse(tail) as ChatStreamEvent);
+        if (!receivedStep) throw new Error('The model returned no response.');
+      } else {
+        const data = (await res.json()) as ChatResponse;
+        handleEvent({ type: 'step', ...data });
+      }
     } catch (error) {
       const content = error instanceof Error && error.message !== 'Failed to fetch'
         ? error.message

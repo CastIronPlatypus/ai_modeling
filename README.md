@@ -32,6 +32,8 @@ Type check: `bun run typecheck`.
 
 Every chat message goes to the active AI model, with the current scene and conversation history. Forma has no keyword mode and does not force starter templates; the idea cards only send prompts to the model.
 
+Each turn can run in several steps (up to 8). After every step the server applies the scene changes, streams a short progress message to the chat, and calls the model again with the updated scene and conversation. The turn ends when the model marks the work done, so large models can show progress while the scene builds up.
+
 - **Your own provider.** Open **Account settings → AI provider**. Each account saves its own keys and endpoint settings on the server:
   - **OpenAI** and **Anthropic:** paste a key and click **Save key**.
   - **OpenRouter:** paste a key and set the model name (default `openai/gpt-4o-mini`).

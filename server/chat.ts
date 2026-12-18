@@ -10,6 +10,7 @@ import type {
   AiProviderPref,
   ChatRequest,
   ChatResponse,
+  ChatStreamEvent,
   ChatTurn,
   ObjectDraft,
   RawSceneOperation,
@@ -48,7 +49,14 @@ EDITING AN EXISTING MODEL
 
 REPLY AND SUGGESTIONS
 - "reply" is 1-2 short, friendly sentences in plain text. No markdown, no lists, no code fences. Say what you built or changed.
-- "suggestions" is exactly 3 short follow-up prompts (max 6 words each) that fit the current result and that you could perform next.`;
+- "suggestions" is exactly 3 short follow-up prompts (max 6 words each) that fit the current result and that you could perform next.
+
+MULTI-STEP WORKFLOW
+- You can work in several steps in one turn. Every step returns "operations" to apply now, a short progress "reply", "suggestions", and "done".
+- Set "done": false when you plan more work after this step. The studio applies this step's operations, shows your reply to the user, then calls you again with the updated scene and your reply in the conversation.
+- Set "done": true when the request is complete. On the final step, "reply" summarizes the whole result and "suggestions" lists the 3 follow-up prompts.
+- For large requests, split the work into useful steps so the user sees progress: for example, block out the structure first, then add details, then add the surroundings. Keep each step self-contained and do not repeat operations that are already in the scene. The CURRENT SCENE you receive is always up to date.
+- Use one step for small edits. Never set "done": false without applying useful operations in that step, unless you need to ask the user something; if you need to ask, set "done": true and ask in "reply".`;
 
 const OPENROUTER_BASE_URL = 'https://openrouter.ai/api/v1';
 const DEFAULT_OPENAI_MODEL = 'gpt-4o-mini';
@@ -190,6 +198,8 @@ function compactScene(scene: SceneObject[]) {
   }));
 }
 
+const MAX_STEPS = 8;
+
 function toOperations(rawOps: Array<{ type: string; object?: unknown; id?: string; patch?: unknown }>): RawSceneOperation[] {
   const ops: RawSceneOperation[] = [];
   for (const op of rawOps) {
@@ -211,6 +221,7 @@ async function generateAiReply(
   request: ChatRequest,
   userKeys: UserKeys,
   settings: ProviderSettings,
+  onStep: (step: ChatResponse) => void,
 ): Promise<ChatResponse> {
   let model;
   if (status.providerId === 'anthropic') {
@@ -240,52 +251,69 @@ async function generateAiReply(
     }).chat(status.model ?? DEFAULT_OPENAI_MODEL);
   }
 
-  const lastUser = [...request.messages].reverse().find((m) => m.role === 'user');
-  const history = request.messages
-    .slice(-10)
-    .map((m) => `${m.role === 'user' ? 'User' : 'Forma'}: ${m.content.replace(/\s+/g, ' ').slice(0, 700)}`)
-    .join('\n');
-  const selected = request.selectedId ? request.scene.find((o) => o.id === request.selectedId) : null;
+  const conversation: ChatTurn[] = [...request.messages];
+  let currentScene = request.scene;
+  let currentSelectedId = request.selectedId ?? null;
+  let finalResponse: ChatResponse | null = null;
 
-  const prompt = [
-    `CURRENT SCENE (${request.scene.length} objects):`,
-    JSON.stringify(compactScene(request.scene)),
-    `SELECTED OBJECT: ${selected ? `${selected.id} (${selected.name})` : 'none'}`,
-    'CONVERSATION SO FAR:',
-    history || '(none)',
-    'USER REQUEST:',
-    lastUser?.content ?? '',
-  ].join('\n');
+  for (let stepIndex = 0; stepIndex < MAX_STEPS; stepIndex += 1) {
+    const lastUser = [...conversation].reverse().find((m) => m.role === 'user');
+    const history = conversation
+      .slice(-12)
+      .map((m) => `${m.role === 'user' ? 'User' : 'Forma'}: ${m.content.replace(/\s+/g, ' ').slice(0, 700)}`)
+      .join('\n');
+    const selected = currentSelectedId ? currentScene.find((o) => o.id === currentSelectedId) : null;
 
-  const { output } = await generateText({
-    model,
-    system: SYSTEM_PROMPT,
-    prompt,
-    output: Output.object({ schema: AiResultSchema }),
-    abortSignal: AbortSignal.timeout(60_000),
-  });
-  if (!output) throw new Error('The model returned no structured output.');
+    const prompt = [
+      `CURRENT SCENE (${currentScene.length} objects):`,
+      JSON.stringify(compactScene(currentScene)),
+      `SELECTED OBJECT: ${selected ? `${selected.id} (${selected.name})` : 'none'}`,
+      'CONVERSATION SO FAR:',
+      history || '(none)',
+      'USER REQUEST:',
+      lastUser?.content ?? '',
+      `STEP: ${stepIndex + 1} of up to ${MAX_STEPS}. Set done=false only if more work is needed after this step.`,
+    ].join('\n');
 
-  const ops = toOperations(output.operations);
-  const applied = applyOperations(request.scene, ops);
-  let selectedId: string | null = null;
-  const lastAdded = applied.addedIds[applied.addedIds.length - 1];
-  if (lastAdded) selectedId = lastAdded;
-  else if (request.selectedId && applied.updatedIds.includes(request.selectedId)) selectedId = request.selectedId;
-  else if (applied.updatedIds[0] && applied.scene.some((o) => o.id === applied.updatedIds[0])) selectedId = applied.updatedIds[0];
-  else if (request.selectedId && applied.scene.some((o) => o.id === request.selectedId)) selectedId = request.selectedId;
+    const { output } = await generateText({
+      model,
+      system: SYSTEM_PROMPT,
+      prompt,
+      output: Output.object({ schema: AiResultSchema }),
+      abortSignal: AbortSignal.timeout(60_000),
+    });
+    if (!output) throw new Error('The model returned no structured output.');
 
-  const reply = cleanLine(output.reply, 500) || 'Done.';
-  const suggestions = output.suggestions.map((s) => cleanLine(s, 60)).filter(Boolean).slice(0, 3);
-  return {
-    reply,
-    scene: applied.scene,
-    changedIds: applied.changedIds,
-    selectedId,
-    suggestions,
-    changes: applied.changes,
-    mode: 'ai',
-  };
+    const ops = toOperations(output.operations);
+    const applied = applyOperations(currentScene, ops);
+    let selectedId: string | null = null;
+    const lastAdded = applied.addedIds[applied.addedIds.length - 1];
+    if (lastAdded) selectedId = lastAdded;
+    else if (currentSelectedId && applied.updatedIds.includes(currentSelectedId)) selectedId = currentSelectedId;
+    else if (applied.updatedIds[0] && applied.scene.some((o) => o.id === applied.updatedIds[0])) selectedId = applied.updatedIds[0];
+    else if (currentSelectedId && applied.scene.some((o) => o.id === currentSelectedId)) selectedId = currentSelectedId;
+
+    const finished = output.done || ops.length === 0 || stepIndex === MAX_STEPS - 1;
+    const suggestions = finished ? output.suggestions.map((s) => cleanLine(s, 60)).filter(Boolean).slice(0, 3) : [];
+    const step: ChatResponse = {
+      reply: cleanLine(output.reply, 500) || (finished ? 'Done.' : 'Working on the next step…'),
+      scene: applied.scene,
+      changedIds: applied.changedIds,
+      selectedId,
+      suggestions,
+      changes: applied.changes,
+      mode: 'ai',
+    };
+    onStep(step);
+    finalResponse = step;
+    currentScene = applied.scene;
+    currentSelectedId = selectedId;
+    conversation.push({ role: 'assistant', content: step.reply });
+    if (finished) break;
+  }
+
+  if (!finalResponse) throw new Error('The model returned no steps.');
+  return finalResponse;
 }
 
 export async function handleChat(
@@ -329,23 +357,42 @@ export async function handleChat(
     );
   }
   const chatRequest: ChatRequest = { messages, scene, selectedId };
-
-  try {
-    const response = await generateAiReply(status, chatRequest, userKeys, settings);
-    return Response.json(response);
-  } catch (error) {
-    const detail = error instanceof Error ? error.message.slice(0, 240) : 'unknown error';
-    console.warn(
-      JSON.stringify({
-        event: 'forma_ai_error',
-        provider: status.provider ?? 'unknown',
-        providerId: status.providerId ?? 'none',
-        message: detail,
-      }),
-    );
-    return Response.json(
-      { error: `The AI provider (${status.provider ?? 'unknown'}) could not answer. ${detail}` },
-      { status: 502 },
-    );
-  }
+  const encoder = new TextEncoder();
+  const stream = new ReadableStream<Uint8Array>({
+    async start(controller) {
+      const send = (event: ChatStreamEvent) => {
+        controller.enqueue(encoder.encode(`${JSON.stringify(event)}\n`));
+      };
+      try {
+        await generateAiReply(status, chatRequest, userKeys, settings, (step) => {
+          send({ type: 'step', ...step });
+        });
+        send({ type: 'done' });
+      } catch (error) {
+        const detail = error instanceof Error ? error.message.slice(0, 240) : 'unknown error';
+        console.warn(
+          JSON.stringify({
+            event: 'forma_ai_error',
+            provider: status.provider ?? 'unknown',
+            providerId: status.providerId ?? 'none',
+            message: detail,
+          }),
+        );
+        try {
+          send({ type: 'error', error: `The AI provider (${status.provider ?? 'unknown'}) could not answer. ${detail}` });
+        } catch {
+          // The client already closed the stream.
+        }
+      } finally {
+        try {
+          controller.close();
+        } catch {
+          // The client already closed the stream.
+        }
+      }
+    },
+  });
+  return new Response(stream, {
+    headers: { 'content-type': 'application/x-ndjson; charset=utf-8', 'cache-control': 'no-store' },
+  });
 }
