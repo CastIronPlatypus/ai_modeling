@@ -37,6 +37,7 @@ import {
   updateModel,
 } from '../lib/accounts';
 import { downloadBlob, slugify } from '../lib/download';
+import { exportOBJ, exportSTL, exportUSDA } from '../lib/exporters';
 import type { ResolvedTheme, ThemePref } from '../lib/theme';
 import { applyTheme, resolveTheme, watchSystemTheme } from '../lib/theme';
 import type {
@@ -830,13 +831,30 @@ export function Studio({ user, initialWorkspace, onLogout }: StudioProps) {
     }
   }, [applyChatScene]);
 
-  const exportGLB = useCallback(async () => {
+  const exportModel = useCallback(async (format: 'glb' | 'obj' | 'stl' | 'usda') => {
     if (exportingRef.current) return;
+    const objects = sceneRef.current;
+    if (objects.length === 0) {
+      showToast('There is nothing to export yet.');
+      return;
+    }
     exportingRef.current = true;
     setExporting(true);
     try {
-      await viewportRef.current?.downloadGLB(`${slugify(projectName)}.glb`);
-      showToast('GLB export started.');
+      const base = slugify(projectName);
+      if (format === 'glb') {
+        await viewportRef.current?.downloadGLB(`${base}.glb`);
+        showToast('GLB export started.');
+      } else if (format === 'obj') {
+        downloadBlob(new Blob([exportOBJ(objects)], { type: 'model/obj' }), `${base}.obj`);
+        showToast('OBJ export started.');
+      } else if (format === 'stl') {
+        downloadBlob(new Blob([exportSTL(objects)], { type: 'model/stl' }), `${base}.stl`);
+        showToast('STL export started.');
+      } else {
+        downloadBlob(new Blob([exportUSDA(objects)], { type: 'model/vnd.usda' }), `${base}.usda`);
+        showToast('USDA export started.');
+      }
     } catch (error) {
       showToast(error instanceof Error ? error.message : 'Could not export the model.');
     } finally {
@@ -984,7 +1002,10 @@ export function Studio({ user, initialWorkspace, onLogout }: StudioProps) {
         canRedo={canRedo}
         onUndo={undo}
         onRedo={redo}
-        onExportGLB={() => { void exportGLB(); }}
+        onExportGLB={() => { void exportModel('glb'); }}
+        onExportOBJ={() => { void exportModel('obj'); }}
+        onExportSTL={() => { void exportModel('stl'); }}
+        onExportUSDA={() => { void exportModel('usda'); }}
         onExportJSON={exportJSON}
         exporting={exporting}
         busy={thinking}

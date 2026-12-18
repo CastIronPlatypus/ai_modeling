@@ -1,8 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   Box,
+  Boxes,
   ChevronDown,
   Download,
+  FileBox,
+  FileText,
   Layers,
   LoaderCircle,
   LogOut,
@@ -32,6 +35,9 @@ interface TopBarProps {
   onUndo: () => void;
   onRedo: () => void;
   onExportGLB: () => void;
+  onExportOBJ: () => void;
+  onExportSTL: () => void;
+  onExportUSDA: () => void;
   onExportJSON: () => void;
   exporting: boolean;
   busy: boolean;
@@ -54,6 +60,9 @@ export function TopBar({
   onUndo,
   onRedo,
   onExportGLB,
+  onExportOBJ,
+  onExportSTL,
+  onExportUSDA,
   onExportJSON,
   exporting,
   busy,
@@ -246,6 +255,54 @@ export function TopBar({
                     <span>
                       <strong>GLB model</strong>
                       <small>For Blender, web and AR</small>
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="export-item"
+                    disabled={exporting}
+                    onClick={() => {
+                      setOpenMenu(null);
+                      onExportOBJ();
+                    }}
+                  >
+                    <span className="export-item-icon"><FileBox size={16} /></span>
+                    <span>
+                      <strong>OBJ model</strong>
+                      <small>Geometry for 3D tools</small>
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="export-item"
+                    disabled={exporting}
+                    onClick={() => {
+                      setOpenMenu(null);
+                      onExportSTL();
+                    }}
+                  >
+                    <span className="export-item-icon"><Boxes size={16} /></span>
+                    <span>
+                      <strong>STL model</strong>
+                      <small>For 3D printing</small>
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="export-item"
+                    disabled={exporting}
+                    onClick={() => {
+                      setOpenMenu(null);
+                      onExportUSDA();
+                    }}
+                  >
+                    <span className="export-item-icon"><FileText size={16} /></span>
+                    <span>
+                      <strong>USDA scene</strong>
+                      <small>USD text with part colors</small>
                     </span>
                   </button>
                   <button

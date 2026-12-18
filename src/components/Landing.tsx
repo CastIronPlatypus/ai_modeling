@@ -140,7 +140,7 @@ export function Landing({ onAuth }: LandingProps) {
                 <span className="landing-point-icon" aria-hidden="true"><Download size={16} /></span>
                 <div>
                   <strong>Save and export</strong>
-                  <small>Your models stay in your account. Export GLB or scene JSON.</small>
+                  <small>Your models stay in your account. Export GLB, OBJ, STL, USDA or scene JSON.</small>
                 </div>
               </div>
             </div>

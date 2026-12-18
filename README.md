@@ -57,7 +57,7 @@ Each turn can run in several steps (up to 8). After every step the server applie
 - **Side panels:** drag the divider next to the Scene panel or the AI Copilot panel to change its width. Double-click a divider to reset it. When a divider has focus, the left and right arrow keys resize the panel. Widths are saved in the browser.
 - **Account:** the account button in the top bar shows the signed-in username, opens Account settings (AI keys, providers and theme) and signs out.
 - **Theme:** System (follows the OS light/dark setting), Light or Dark. The landing page follows the system theme. The studio uses the account theme, set in the account menu or Account settings, or cycled with the theme icon in the top bar.
-- **Export:** binary glTF (`.glb`) for Blender, web and AR, or scene JSON with parts, colors and transforms.
+- **Export:** binary glTF (`.glb`), Wavefront OBJ (`.obj`), binary STL (`.stl`), ASCII Universal Scene Description (`.usda`), or scene JSON with parts, colors and transforms. OBJ and STL contain geometry only; USDA also keeps part colors.
 - **Responsive:** on narrow screens the scene and copilot panels become drawers, toggled from the top bar. The landing page stacks into one column.
 
 ## Project layout
@@ -66,8 +66,8 @@ Each turn can run in several steps (up to 8). After every step the server applie
 src/
   App.tsx                 session check and auth shell
   components/             Studio, Landing, Viewport, TopBar, Sidebar, Copilot, Gallery, AccountModal, ShapeGlyph
-  scene/                  types, operations, presets
-  lib/                    accounts (shared account/workspace types and helpers), theme, download
+  scene/                  types, operations, presets, geometry (shared shape meshes)
+  lib/                    accounts (shared account/workspace types and helpers), exporters (OBJ, STL, USDA), theme, download
   styles.css              design system and responsive layout
 server/
   store.ts                JSON data file, users, sessions, workspaces, API keys

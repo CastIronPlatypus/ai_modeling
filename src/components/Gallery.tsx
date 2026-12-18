@@ -5,7 +5,7 @@ import { Box, Ellipsis, ExternalLink, Plus, Trash2 } from 'lucide-react';
 import type { ModelDoc } from '../lib/accounts';
 import type { ResolvedTheme } from '../lib/theme';
 import type { SceneObject, ShapeKind } from '../scene/types';
-import { createGeometry } from './Viewport';
+import { createGeometry } from '../scene/geometry';
 
 interface GalleryProps {
   models: ModelDoc[];
