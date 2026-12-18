@@ -17,7 +17,7 @@ import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js';
 import type { OrbitControls as OrbitControlsImpl } from 'three-stdlib';
 import { downloadBlob } from '../lib/download';
 import { createGeometry } from '../scene/geometry';
-import type { RenderMode, SceneObject, ShapeKind, Tool, Vec3 } from '../scene/types';
+import type { RenderMode, SceneObject, Tool, Vec3 } from '../scene/types';
 import { clamp, round } from '../scene/utils';
 
 export interface ViewportHandle {
@@ -38,8 +38,11 @@ interface ViewportProps {
   onDragEnd: () => void;
 }
 
-function ShapeGeometry({ shape }: { shape: ShapeKind }) {
-  const geometry = useMemo(() => createGeometry(shape), [shape]);
+function ShapeGeometry({ obj }: { obj: SceneObject }) {
+  const geometry = useMemo(
+    () => createGeometry(obj),
+    [obj.shape, obj.mesh, obj.profile, obj.depth, obj.bevel, obj.deform?.twist, obj.deform?.taper, obj.deform?.bend],
+  );
   useEffect(() => () => geometry.dispose(), [geometry]);
   return <primitive object={geometry} attach="geometry" />;
 }
@@ -89,7 +92,7 @@ function ObjectMesh({ obj, selected, renderMode, theme, onSelect }: ObjectMeshPr
         document.body.style.cursor = '';
       }}
     >
-      <ShapeGeometry shape={obj.shape} />
+      <ShapeGeometry obj={obj} />
       {isWire ? (
         <meshBasicMaterial color={wireColor} wireframe />
       ) : (
@@ -367,7 +370,7 @@ export const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewp
       clean.name = 'forma-model';
       const disposables: Array<THREE.BufferGeometry | THREE.Material> = [];
       for (const obj of objects) {
-        const geometry = createGeometry(obj.shape);
+        const geometry = createGeometry(obj);
         const material = new THREE.MeshStandardMaterial({
           color: new THREE.Color(obj.color),
           roughness: obj.roughness,

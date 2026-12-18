@@ -16,6 +16,7 @@
         "react": "^19.3.1",
         "react-dom": "^19.3.1",
         "three": "^0.187.0",
+        "three-bvh-csg": "^0.0.19",
         "zod": "^4.6.7",
       },
       "devDependencies": {
@@ -318,6 +319,8 @@
 
     "three": ["three@0.187.0", "", {}, "sha512-Qiu7R+Cmh8CstZsY1uJOSWnVlfo7ZtNLV7mF8Jltk3LB3AtDu9cRZlcnRKkAk8Y4z6KKw35z7Y7Urd7jWY8etA=="],
 
+    "three-bvh-csg": ["three-bvh-csg@0.0.19", "", { "peerDependencies": { "three": ">=0.179.0", "three-mesh-bvh": ">=0.9.11" } }, "sha512-aYX12cVnkBV7QZFagoilf7VhL/w5VLFD2fqAYsAU1VyadMkAxjWYPsU+wOoNFc8krp+GI6PwAbT3yEeWTOu+KA=="],
+
     "three-mesh-bvh": ["three-mesh-bvh@0.8.3", "", { "peerDependencies": { "three": ">= 0.159.0" } }, "sha512-4G5lBaF+g2auKX3P0yqx+MJC6oVt6sB5k+CchS6Ob0qvH0YIhuUk1eYr7ktsIpY+albCqE80/FVQGV190PmiAg=="],
 
     "three-stdlib": ["three-stdlib@2.36.1", "", { "dependencies": { "@types/draco3d": "^1.4.0", "@types/offscreencanvas": "^2019.6.4", "@types/webxr": "^0.5.2", "draco3d": "^1.4.1", "fflate": "^0.6.9", "potpack": "^1.0.1" }, "peerDependencies": { "three": ">=0.128.0" } }, "sha512-XyGQrFmNQ5O/IoKm556ftwKsBg11TIb301MB5dWNicziQBEs2g3gtOYIf7pFiLa0zI2gUwhtCjv9fmjnxKZ1Cg=="],
@@ -357,6 +360,8 @@
     "zustand": ["zustand@5.1.0", "", { "peerDependencies": { "@types/react": ">=18.0.0", "immer": ">=9.0.6", "react": ">=18.0.0", "use-sync-external-store": ">=1.2.0" }, "optionalPeers": ["@types/react", "immer", "react", "use-sync-external-store"] }, "sha512-ciJZlP48M1PTQbVQq81CGVFxHTLpZNrFjKqwjtCU34AWuXTZT/jrF3p9+fI84Cf1eSCMLapxqBy/SNTfwOBuqA=="],
 
     "stats-gl/three": ["three@0.170.0", "", {}, "sha512-FQK+LEpYc0fBD+J8g6oSEyyNzjp+Q7Ks1C568WWaoMRLW+TkNNWmenWeGgJjV105Gd+p/2ql1ZcjYvNiPZBhuQ=="],
+
+    "three-bvh-csg/three-mesh-bvh": ["three-mesh-bvh@0.10.1", "", { "peerDependencies": { "three": ">= 0.159.0" } }, "sha512-iFaMOwSfUV34x6t5b5rxjfQ/uiobViRUh2xEZhFsNjsFB20mYeNfSSkLgSibysLuxMA0yPXhSrXiTvZNBjKRIw=="],
 
     "three-stdlib/fflate": ["fflate@0.6.11", "", {}, "sha512-3JyEFWGjFn7zHmoa9+zG1BmW7X2okcmAB+0Cnu9UFbVs/jCBnl2A8o065ZlXiw145K3eBM3uLuzrYXC0RK7eDg=="],
 

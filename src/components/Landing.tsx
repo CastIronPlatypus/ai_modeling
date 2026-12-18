@@ -273,7 +273,7 @@ export function Landing({ onAuth }: LandingProps) {
             <article>
               <span>01</span>
               <h3>Describe your idea</h3>
-              <p>Tell the copilot what to build. Forma sketches it from simple 3D shapes.</p>
+              <p>Tell the copilot what to build. Forma sketches it from 3D shapes, extrusions and boolean cuts.</p>
             </article>
             <article>
               <span>02</span>

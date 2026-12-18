@@ -32,7 +32,9 @@ Type check: `bun run typecheck`.
 
 Every chat message goes to the active AI model, with the current scene and conversation history. Forma has no keyword mode and does not force starter templates; the idea cards only send prompts to the model.
 
-Each turn can run in several steps (up to 8). After every step the server applies the scene changes, streams a short progress message to the chat, and calls the model again with the updated scene and conversation. The turn ends when the model marks the work done, so large models can show progress while the scene builds up.
+Each turn can run in several steps (up to 10). After every step the server applies the scene changes, streams a short progress message to the chat, and calls the model again with the updated scene and conversation. The turn ends when the model marks the work done, so large models can show progress while the scene builds up.
+
+- **Scene queries and advanced modeling.** The model can run read-only scene queries (`find`, `bounds`, `overlaps`, `details`) and use the results on the next step. It can also apply boolean cut, union and intersect, merge parts, mirror across a plane, extrude 2D outlines, group and ungroup parts, bevel edges, and twist, taper or bend parts. Boolean, merge and mirror results are stored as baked mesh parts, so they render and export like other parts.
 
 - **Your own provider.** Open **Account settings → AI provider**. Each account saves its own keys and endpoint settings on the server:
   - **OpenAI** and **Anthropic:** paste a key and click **Save key**.

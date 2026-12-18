@@ -13,7 +13,7 @@ function withExportGroup<T>(objects: SceneObject[], run: (group: THREE.Group) =>
   const geometries: THREE.BufferGeometry[] = [];
   try {
     for (const obj of objects) {
-      const geometry = createGeometry(obj.shape);
+      const geometry = createGeometry(obj);
       geometries.push(geometry);
       const mesh = new THREE.Mesh(geometry, material);
       mesh.name = obj.name || 'Part';
@@ -78,7 +78,7 @@ export function exportUSDA(objects: SceneObject[]): string {
     '{',
   ];
   objects.forEach((obj, index) => {
-    const geometry = createGeometry(obj.shape);
+    const geometry = createGeometry(obj);
     try {
       const position = geometry.getAttribute('position');
       const normal = geometry.getAttribute('normal');

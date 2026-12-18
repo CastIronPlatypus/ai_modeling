@@ -78,7 +78,7 @@ const SHAPE_RULES: Array<[ShapeKind, RegExp]> = [
   ['capsule', /\b(capsule|pill|lozenge)\b/i],
   ['wedge', /\b(wedge|ramp|prism)\b/i],
 ];
-const SHAPE_LABELS: Record<ShapeKind, string> = { box: 'box', sphere: 'sphere', cylinder: 'cylinder', cone: 'cone', torus: 'torus', capsule: 'capsule', wedge: 'wedge' };
+const SHAPE_LABELS: Record<ShapeKind, string> = { box: 'box', sphere: 'sphere', cylinder: 'cylinder', cone: 'cone', torus: 'torus', capsule: 'capsule', wedge: 'wedge', extrude: 'extrusion', mesh: 'mesh' };
 const SYNONYMS: Record<string, string> = { wheel: 'tire', tyre: 'tire', ball: 'sphere', orb: 'sphere', globe: 'sphere', cube: 'box', block: 'box', brick: 'box', pyramid: 'cone', tube: 'cylinder', drum: 'cylinder', pillar: 'cylinder', column: 'cylinder', doughnut: 'torus', donut: 'torus', hoop: 'torus', ramp: 'wedge', mirror: 'window', colour: 'color', tabletop: 'top', countertop: 'top', worktop: 'top' };
 const ADD_PALETTE = ['#F26B45', '#3B78C9', '#F2C14E', '#4FA36B', '#7B5EA7', '#E98AA7'];
 const NUMBER_WORDS: Record<string, number> = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, pair: 2, couple: 2 };

@@ -57,6 +57,20 @@ export function ShapeGlyph({ shape, size = 18 }: { shape: ShapeKind; size?: numb
           <path d="M8 10.5c1.1.8 2.5 1.2 4 1.2s2.9-.4 4-1.2" />
         </svg>
       );
+    case 'extrude':
+      return (
+        <svg {...props}>
+          <path d="M5 8h9l5 4-5 4H5V8Z" />
+          <path d="M5 8v8" />
+        </svg>
+      );
+    case 'mesh':
+      return (
+        <svg {...props}>
+          <path d="M12 3 20 8v8l-8 5-8-5V8l8-5Z" />
+          <path d="M4 8l8 5 8-5M12 13v8" />
+        </svg>
+      );
     case 'wedge':
     default:
       return (

@@ -157,6 +157,8 @@ const SHAPE_LABEL: Record<ShapeKind, string> = {
   torus: 'Torus',
   capsule: 'Capsule',
   wedge: 'Wedge',
+  extrude: 'Extrusion',
+  mesh: 'Mesh',
 };
 
 const ADD_COLORS = ['#F26B45', '#3B78C9', '#F2C14E', '#4FA36B', '#7B5EA7', '#E98AA7'];

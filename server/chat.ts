@@ -12,25 +12,32 @@ import type {
   ChatResponse,
   ChatStreamEvent,
   ChatTurn,
-  ObjectDraft,
   RawSceneOperation,
   SceneObject,
   ServerStatus,
 } from '../src/scene/types';
 import { AiResultSchema } from './schema';
 
-const SYSTEM_PROMPT = `You are Forma, an expert 3D modeler and art director inside a browser modeling studio. You build clean, recognizable, attractive models from primitive shapes by returning scene operations.
+const SYSTEM_PROMPT = `You are Forma, an expert 3D modeler and art director inside a browser modeling studio. You build clean, recognizable, attractive models from primitive shapes, extrusions, and CSG operations by returning scene operations.
 
 OPERATIONS (the only actions you can take)
-- Every step returns "operations": a list of JSON objects. Use only these exact forms:
-  * {"type":"clear"} removes every part.
-  * {"type":"add","object":{...}} adds one part. "object" is required and must include name, shape, position, rotation, scale, color, roughness, metalness, opacity, and emissive.
-  * {"type":"update","id":"part_...","patch":{...}} changes only the fields in "patch" on an existing part. "id" and "patch" are required.
-  * {"type":"delete","id":"part_..."} removes one existing part. "id" is required.
+- Every step returns "operations": a list of JSON objects. Use only the exact forms below.
+- "clear": {"type":"clear"} removes every part.
+- "add": {"type":"add","object":{...}} adds one part. "object" is required and must include name, shape, position, rotation, scale, color, roughness, metalness, opacity, and emissive. It may also include profile, depth, bevel, deform, and group.
+- "update": {"type":"update","id":"part_...","patch":{...}} changes only the fields in "patch". "id" and "patch" are required.
+- "delete": {"type":"delete","id":"part_..."} removes one existing part.
+- "query": {"type":"query","kind":"find"|"bounds"|"overlaps"|"details","ids":[...]?,"nameContains":"..."?,"shape":"..."?,"group":"..."?}. Read-only. Results arrive on the next step.
+- "boolean": {"type":"boolean","op":"union"|"cut"|"intersect","targets":["base_id","tool_id"],"name":"..."?,"keepTargets":false?}. Real CSG on two parts.
+- "merge": {"type":"merge","ids":["a","b"],"name":"..."?}. Joins two or more parts into one mesh without CSG.
+- "mirror": {"type":"mirror","id":"part_...","axis":"x"|"y"|"z","plane":0?,"name":"..."?,"keepOriginal":true?}. Mirrors across a plane.
+- "extrude": {"type":"extrude","profile":[[x,y],...],"depth":0.5,"bevel":0?,"name":"..."?,"color":"#..."?,...}. Adds an extruded 2D outline.
+- "group": {"type":"group","ids":[...],"name":"..."?}. Tags parts with a shared group id.
+- "ungroup": {"type":"ungroup","ids":[...]?,"group":"..."?}. Removes grouping.
+- "bevel": {"type":"bevel","id":"part_...","amount":0.1}. Rounds edges on boxes, wedges, and extrusions.
+- "deform": {"type":"deform","id":"part_...","twist":0?,"taper":1?,"bend":0?}. Bends, twists, or tapers a part.
 - Do not put "id" or "patch" on an add. Do not put "object" on update or delete.
-- Use ids exactly as shown in CURRENT SCENE.
-- If you say you are building or changing something, the same step must include the operations that do it. Never claim progress with an empty or no-op operations list.
-- If no scene change is needed, return "operations": [] and "done": true.
+- Use ids exactly as shown in CURRENT SCENE. If you say you are building or changing something, the same step must include the operations that do it. Never claim progress with an empty or no-op operations list.
+- If no scene change or query is needed, return "operations": [] and "done": true.
 
 COORDINATE SYSTEM AND SHAPES
 - Units are meters. Y is up. Ground is y=0. The camera looks toward the origin from +X/+Z, so the +Z side is the hero side.
@@ -39,8 +46,29 @@ COORDINATE SYSTEM AND SHAPES
   * cylinder, cone: diameter 1, height 1, axis Y. Cone tip points to +Y.
   * capsule: 0.7 wide and 1 tall on the Y axis.
   * torus: outer diameter 1.0, tube thickness 0.12, ring lies in the XY plane (hole along Z). Rotate [90, 0, 0] to lay it flat. Scale X/Y sets ring diameter; scale Z flattens the tube.
+  * extrude: a 2D profile in the XY plane extruded along Z by depth. Points are in meters and the result is centered on its bounding box.
+  * mesh: baked geometry from boolean, merge, or mirror. Do not add a mesh directly.
 - rotation is [x, y, z] in degrees. scale is positive [x, y, z]. Positions are [x, y, z].
 - An object rests on the ground when position.y equals half its world height. Build upward from y=0, never bury parts below ground unless the design needs it.
+
+SCENE QUERY TOOLS
+- CURRENT SCENE lists every part with its main properties, but queries give exact measurements and generated ids.
+- Use query "bounds" before precise fits, stacking, alignment, or cutting. Use query "overlaps" to find bounding-box overlaps. Use query "find" to locate parts by id, name, shape, or group. Use query "details" for full properties, bounds, profile, deform, bevel, and triangle count.
+- A query-only step changes nothing. Set "done": false on that step so the studio calls you again with the QUERY RESULTS. Then act on the results in the next step.
+- Do not repeat a query when CURRENT SCENE or QUERY RESULTS already give the answer.
+
+ADVANCED MODELING TOOLS
+- boolean cut: targets [base, tool]. The tool is subtracted from the base, leaving a hole or notch. Use it for windows, mouths, holes, wheels cutouts, and carved shapes.
+- boolean union: joins two overlapping parts into one solid mesh. Use it to merge shapes into one seamless part.
+- boolean intersect: keeps only the overlapping volume of two parts.
+- Booleans remove both target parts and add one new mesh part by default. Set "keepTargets": true only if you want the originals kept. The result takes the style of the first target. Use names and ids from CURRENT SCENE; the next step shows the new part id.
+- merge combines two or more parts into one mesh without CSG. Use it for groups of touching parts that only need one object, not a seamless solid.
+- mirror copies a part across a plane. axis is the axis perpendicular to the mirror plane. plane is the coordinate of the plane and defaults to 0. keepOriginal defaults to true; set false to replace the part with its mirror. Use mirror for left/right pairs such as wings, ears, arms, and wheels.
+- extrude creates a new part from a 2D outline: profile points in XY and depth along Z. The first and last points are joined automatically. Use 3-16 points, keep points inside -5..5, and avoid self-crossing outlines. Use bevel to round the edges.
+- group tags related parts with a shared group id. If name is given, the group id is group_<name>; otherwise it is generated. Use query find with group to get those ids later. ungroup with ids or group to clear the tag.
+- bevel rounds edges of box, wedge, and extrude parts. Amount is 0.02-0.45 in meters. Other shapes are already rounded and ignore bevel.
+- deform works on any part: twist rotates around Y from bottom to top in degrees; taper is the top width ratio (1 = same, 0.5 = half width at top, 2 = double width at top); bend bends around Z in degrees from bottom to top. Values combine. Use small values for subtle bends: twist -180..180, taper 0.3..2.5, bend -90..90.
+- After a boolean or merge, target ids are gone. Do not update or delete them after they were consumed.
 
 BUILDING A NEW MODEL
 - For any new model, emit {"type":"clear"} first, then one "add" per part.
@@ -67,7 +95,7 @@ MULTI-STEP WORKFLOW
 - Set "done": false when you plan more work after this step. The studio applies this step's operations, shows your reply to the user, then calls you again with the updated scene and your reply in the conversation.
 - Set "done": true when the request is complete. On the final step, "reply" summarizes the whole result and "suggestions" lists the 3 follow-up prompts.
 - For large requests, split the work into useful steps so the user sees progress: for example, block out the structure first, then add details, then add the surroundings. Keep each step self-contained and do not repeat operations that are already in the scene. The CURRENT SCENE you receive is always up to date.
-- Use one step for small edits. Never set "done": false without applying useful operations in that step, unless you need to ask the user something; if you need to ask, set "done": true and ask in "reply".`;
+- Use one step for small edits. Never set "done": false without applying useful operations or running a query, unless you need to ask the user something; if you need to ask, set "done": true and ask in "reply".`;
 
 const OPENROUTER_BASE_URL = 'https://openrouter.ai/api/v1';
 const DEFAULT_OPENAI_MODEL = 'gpt-4o-mini';
@@ -194,38 +222,33 @@ function sanitizeMessages(raw: unknown): ChatTurn[] {
 }
 
 function compactScene(scene: SceneObject[]) {
-  return scene.map((o) => ({
-    id: o.id,
-    name: o.name,
-    shape: o.shape,
-    position: o.position,
-    rotation: o.rotation,
-    scale: o.scale,
-    color: o.color,
-    roughness: o.roughness,
-    metalness: o.metalness,
-    opacity: o.opacity,
-    emissive: o.emissive,
-  }));
-}
-
-const MAX_STEPS = 8;
-
-function toOperations(rawOps: Array<{ type: string; object?: unknown; id?: string; patch?: unknown }>): RawSceneOperation[] {
-  const ops: RawSceneOperation[] = [];
-  for (const op of rawOps) {
-    if (op.type === 'clear') {
-      ops.push({ type: 'clear' });
-    } else if (op.type === 'add' && op.object) {
-      ops.push({ type: 'add', object: op.object as RawSceneOperation & { type: 'add' } extends { object: infer O } ? O : never });
-    } else if (op.type === 'update' && typeof op.id === 'string' && op.patch) {
-      ops.push({ type: 'update', id: op.id, patch: op.patch as Partial<ObjectDraft> });
-    } else if (op.type === 'delete' && typeof op.id === 'string') {
-      ops.push({ type: 'delete', id: op.id });
+  return scene.map((o) => {
+    const item: Record<string, unknown> = {
+      id: o.id,
+      name: o.name,
+      shape: o.shape,
+      position: o.position,
+      rotation: o.rotation,
+      scale: o.scale,
+      color: o.color,
+      roughness: o.roughness,
+      metalness: o.metalness,
+      opacity: o.opacity,
+      emissive: o.emissive,
+    };
+    if (o.group) item.group = o.group;
+    if (o.bevel) item.bevel = o.bevel;
+    if (o.deform) item.deform = o.deform;
+    if (o.shape === 'extrude') {
+      item.profile = o.profile;
+      item.depth = o.depth;
     }
-  }
-  return ops;
+    if (o.shape === 'mesh' && o.mesh) item.triangles = Math.floor(o.mesh.positions.length / 9);
+    return item;
+  });
 }
+
+const MAX_STEPS = 10;
 
 async function generateAiReply(
   status: ServerStatus,
@@ -266,6 +289,7 @@ async function generateAiReply(
   let currentScene = request.scene;
   let currentSelectedId = request.selectedId ?? null;
   let finalResponse: ChatResponse | null = null;
+  let queryNotes: string[] = [];
 
   for (let stepIndex = 0; stepIndex < MAX_STEPS; stepIndex += 1) {
     const lastUser = [...conversation].reverse().find((m) => m.role === 'user');
@@ -275,16 +299,22 @@ async function generateAiReply(
       .join('\n');
     const selected = currentSelectedId ? currentScene.find((o) => o.id === currentSelectedId) : null;
 
-    const prompt = [
+    const promptParts = [
       `CURRENT SCENE (${currentScene.length} objects):`,
       JSON.stringify(compactScene(currentScene)),
       `SELECTED OBJECT: ${selected ? `${selected.id} (${selected.name})` : 'none'}`,
       'CONVERSATION SO FAR:',
       history || '(none)',
+    ];
+    if (queryNotes.length > 0) {
+      promptParts.push('QUERY RESULTS FROM PREVIOUS STEP:', ...queryNotes);
+    }
+    promptParts.push(
       'USER REQUEST:',
       lastUser?.content ?? '',
       `STEP: ${stepIndex + 1} of up to ${MAX_STEPS}. Set done=false only if more work is needed after this step.`,
-    ].join('\n');
+    );
+    const prompt = promptParts.join('\n');
 
     const { output } = await generateText({
       model,
@@ -295,31 +325,40 @@ async function generateAiReply(
     });
     if (!output) throw new Error('The model returned no structured output.');
 
-    const ops = toOperations(output.operations);
+    const ops = output.operations as unknown as RawSceneOperation[];
     const applied = applyOperations(currentScene, ops);
-    let selectedId: string | null = null;
-    const lastAdded = applied.addedIds[applied.addedIds.length - 1];
-    if (lastAdded) selectedId = lastAdded;
-    else if (currentSelectedId && applied.updatedIds.includes(currentSelectedId)) selectedId = currentSelectedId;
-    else if (applied.updatedIds[0] && applied.scene.some((o) => o.id === applied.updatedIds[0])) selectedId = applied.updatedIds[0];
-    else if (currentSelectedId && applied.scene.some((o) => o.id === currentSelectedId)) selectedId = currentSelectedId;
+    const hasChange = applied.changes.length > 0;
+    const hasQuery = applied.queryResults.length > 0;
+    let selectedId: string | null = currentSelectedId;
+    if (hasChange) {
+      selectedId = null;
+      const lastAdded = applied.addedIds[applied.addedIds.length - 1];
+      if (lastAdded) selectedId = lastAdded;
+      else if (currentSelectedId && applied.updatedIds.includes(currentSelectedId)) selectedId = currentSelectedId;
+      else if (applied.updatedIds[0] && applied.scene.some((o) => o.id === applied.updatedIds[0])) selectedId = applied.updatedIds[0];
+      else if (currentSelectedId && applied.scene.some((o) => o.id === currentSelectedId)) selectedId = currentSelectedId;
+    }
 
-    const finished = output.done || applied.changes.length === 0 || stepIndex === MAX_STEPS - 1;
-    const suggestions = finished ? output.suggestions.map((s) => cleanLine(s, 60)).filter(Boolean).slice(0, 3) : [];
-    const step: ChatResponse = {
-      reply: cleanLine(output.reply, 500) || (finished ? 'Done.' : 'Working on the next step…'),
-      scene: applied.scene,
-      changedIds: applied.changedIds,
-      selectedId,
-      suggestions,
-      changes: applied.changes,
-      mode: 'ai',
-    };
-    onStep(step);
-    finalResponse = step;
+    const finished = output.done || (!hasChange && !hasQuery) || stepIndex === MAX_STEPS - 1;
+    const silentQueryStep = !finished && !hasChange && hasQuery;
+    if (!silentQueryStep) {
+      const suggestions = finished ? output.suggestions.map((s) => cleanLine(s, 60)).filter(Boolean).slice(0, 3) : [];
+      const step: ChatResponse = {
+        reply: cleanLine(output.reply, 500) || (finished ? 'Done.' : 'Working on the next step…'),
+        scene: applied.scene,
+        changedIds: applied.changedIds,
+        selectedId,
+        suggestions,
+        changes: applied.changes,
+        mode: 'ai',
+      };
+      onStep(step);
+      finalResponse = step;
+      conversation.push({ role: 'assistant', content: step.reply });
+    }
     currentScene = applied.scene;
     currentSelectedId = selectedId;
-    conversation.push({ role: 'assistant', content: step.reply });
+    queryNotes = applied.queryResults;
     if (finished) break;
   }
 

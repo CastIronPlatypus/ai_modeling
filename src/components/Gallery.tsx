@@ -4,7 +4,7 @@ import * as THREE from 'three';
 import { Box, Ellipsis, ExternalLink, Plus, Trash2 } from 'lucide-react';
 import type { ModelDoc } from '../lib/accounts';
 import type { ResolvedTheme } from '../lib/theme';
-import type { SceneObject, ShapeKind } from '../scene/types';
+import type { SceneObject } from '../scene/types';
 import { createGeometry } from '../scene/geometry';
 
 interface GalleryProps {
@@ -17,17 +17,9 @@ interface GalleryProps {
   onDeleteModel: (id: string) => void;
 }
 
-const geometryCache = new Map<ShapeKind, THREE.BufferGeometry>();
-
-function PreviewGeometry({ shape }: { shape: ShapeKind }) {
-  const geometry = useMemo(() => {
-    let cached = geometryCache.get(shape);
-    if (!cached) {
-      cached = createGeometry(shape);
-      geometryCache.set(shape, cached);
-    }
-    return cached;
-  }, [shape]);
+function PreviewGeometry({ obj }: { obj: SceneObject }) {
+  const geometry = useMemo(() => createGeometry(obj), [obj]);
+  useEffect(() => () => geometry.dispose(), [geometry]);
   return <primitive object={geometry} attach="geometry" />;
 }
 
@@ -74,7 +66,7 @@ function ModelPreview({ objects, theme }: { objects: SceneObject[]; theme: Resol
             ]}
             scale={obj.scale}
           >
-            <PreviewGeometry shape={obj.shape} />
+            <PreviewGeometry obj={obj} />
             <meshStandardMaterial
               color={obj.color}
               roughness={obj.roughness}
