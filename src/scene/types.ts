@@ -34,6 +34,8 @@ export type RawSceneOperation =
 
 export type Tool = 'select' | 'move' | 'rotate' | 'scale';
 export type RenderMode = 'studio' | 'clay' | 'wire';
+export type AiProviderId = 'openai' | 'anthropic';
+export type AiProviderPref = 'auto' | 'local' | AiProviderId;
 
 export interface ChatTurn {
   role: 'user' | 'assistant';
@@ -44,6 +46,7 @@ export interface ChatRequest {
   messages: ChatTurn[];
   scene: SceneObject[];
   selectedId?: string | null;
+  aiProvider?: AiProviderPref;
 }
 
 export interface ChatResponse {
@@ -56,10 +59,18 @@ export interface ChatResponse {
   mode: 'local' | 'ai';
 }
 
+export interface AiProviderOption {
+  id: 'local' | AiProviderId;
+  label: string;
+  model?: string;
+}
+
 export interface ServerStatus {
   mode: 'local' | 'ai';
   provider?: string;
+  providerId?: AiProviderId;
   model?: string;
+  available?: AiProviderOption[];
 }
 
 export const MAX_OBJECTS = 180;

@@ -9,6 +9,22 @@
       content="Forma is an AI-native 3D modeling studio. Describe a model, and watch it take shape."
     />
     <title>Forma — AI 3D Studio</title>
+    <script>
+      (function () {
+        var theme = 'dark';
+        try {
+          var raw = localStorage.getItem('forma.accounts.v1');
+          var store = raw ? JSON.parse(raw) : null;
+          var accounts = store && Array.isArray(store.accounts) ? store.accounts : [];
+          var active = accounts.find(function (a) { return a.id === store.activeId; }) || accounts[0];
+          var pref = active && (active.theme === 'light' || active.theme === 'dark' || active.theme === 'system') ? active.theme : 'system';
+          var dark = pref === 'dark' || (pref === 'system' && !window.matchMedia('(prefers-color-scheme: light)').matches);
+          theme = dark ? 'dark' : 'light';
+        } catch (error) {}
+        document.documentElement.dataset.theme = theme;
+        document.documentElement.style.colorScheme = theme;
+      })();
+    </script>
     <link
       rel="icon"
       href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23d7ff4f'/%3E%3Cpath d='M16 6.5 25 11.7v8.6L16 25.5 7 20.3v-8.6L16 6.5Z' fill='none' stroke='%2310110b' stroke-width='2.2' stroke-linejoin='round'/%3E%3Cpath d='M7.4 11.9 16 16.7l8.6-4.8M16 16.7v8.5' fill='none' stroke='%2310110b' stroke-width='2.2' stroke-linejoin='round'/%3E%3C/svg%3E"

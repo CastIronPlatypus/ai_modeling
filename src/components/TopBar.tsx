@@ -1,5 +1,26 @@
 import { useEffect, useRef, useState } from 'react';
-import { Box, ChevronDown, Download, Layers, LoaderCircle, PanelLeft, Redo2, Sparkles, Undo2 } from 'lucide-react';
+import {
+  Box,
+  Check,
+  ChevronDown,
+  Download,
+  Layers,
+  LayoutGrid,
+  LoaderCircle,
+  Monitor,
+  Moon,
+  PanelLeft,
+  Redo2,
+  Settings,
+  Sparkles,
+  Sun,
+  Undo2,
+} from 'lucide-react';
+import type { Account } from '../lib/accounts';
+import { initials } from '../lib/accounts';
+import type { ThemePref } from '../lib/theme';
+import { nextThemePref, themeLabel } from '../lib/theme';
+import { ThemePicker } from './AccountModal';
 
 interface TopBarProps {
   projectName: string;
@@ -14,6 +35,13 @@ interface TopBarProps {
   busy: boolean;
   onToggleScene: () => void;
   onToggleChat: () => void;
+  accounts: Account[];
+  activeAccount: Account;
+  onSwitchAccount: (id: string) => void;
+  onOpenGallery: () => void;
+  onOpenAccountSettings: () => void;
+  themePref: ThemePref;
+  onThemeChange: (pref: ThemePref) => void;
 }
 
 export function TopBar({
@@ -29,17 +57,24 @@ export function TopBar({
   busy,
   onToggleScene,
   onToggleChat,
+  accounts,
+  activeAccount,
+  onSwitchAccount,
+  onOpenGallery,
+  onOpenAccountSettings,
+  themePref,
+  onThemeChange,
 }: TopBarProps) {
-  const [menuOpen, setMenuOpen] = useState(false);
-  const menuRef = useRef<HTMLDivElement>(null);
+  const [openMenu, setOpenMenu] = useState<'export' | 'account' | null>(null);
+  const actionsRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    if (!menuOpen) return;
+    if (!openMenu) return;
     const onPointerDown = (event: PointerEvent) => {
-      if (menuRef.current && !menuRef.current.contains(event.target as Node)) setMenuOpen(false);
+      if (actionsRef.current && !actionsRef.current.contains(event.target as Node)) setOpenMenu(null);
     };
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setMenuOpen(false);
+      if (event.key === 'Escape') setOpenMenu(null);
     };
     window.addEventListener('pointerdown', onPointerDown);
     window.addEventListener('keydown', onKeyDown);
@@ -47,7 +82,10 @@ export function TopBar({
       window.removeEventListener('pointerdown', onPointerDown);
       window.removeEventListener('keydown', onKeyDown);
     };
-  }, [menuOpen]);
+  }, [openMenu]);
+
+  const ThemeIcon = themePref === 'system' ? Monitor : themePref === 'light' ? Sun : Moon;
+  const themeTitle = `Theme: ${themeLabel(themePref)}. Click to switch.`;
 
   return (
     <header className="topbar">
@@ -90,7 +128,91 @@ export function TopBar({
 
       <div className="topbar-spacer" />
 
-      <div className="top-actions">
+      <div className="top-actions" ref={actionsRef}>
+        <button type="button" className="models-btn" onClick={onOpenGallery} title="Model gallery" aria-label="Open model gallery" disabled={busy}>
+          <LayoutGrid size={15} />
+          <span>Models</span>
+        </button>
+
+        <button
+          type="button"
+          className="icon-btn theme-cycle-btn"
+          onClick={() => onThemeChange(nextThemePref(themePref))}
+          title={themeTitle}
+          aria-label={themeTitle}
+        >
+          <ThemeIcon size={16} />
+        </button>
+
+        <div className="account-wrap">
+          <button
+            type="button"
+            className="account-btn"
+            onClick={() => setOpenMenu((menu) => (menu === 'account' ? null : 'account'))}
+            aria-haspopup="menu"
+            aria-expanded={openMenu === 'account'}
+            title={`Account: ${activeAccount.name}`}
+          >
+            <span className="avatar" style={{ backgroundColor: activeAccount.color }} aria-hidden="true">{initials(activeAccount.name)}</span>
+            <span className="account-btn-name">{activeAccount.name}</span>
+            <ChevronDown size={14} className={`account-chevron ${openMenu === 'account' ? 'chevron-open' : ''}`} />
+          </button>
+          {openMenu === 'account' && (
+            <div className="account-menu" role="menu" aria-label="Accounts and settings">
+              <div className="account-menu-head">
+                <strong>{activeAccount.name}</strong>
+                <small>{activeAccount.email || 'Local account'}</small>
+              </div>
+
+              <p className="menu-label">Accounts</p>
+              {accounts.map((account) => {
+                const isActive = account.id === activeAccount.id;
+                return (
+                  <button
+                    key={account.id}
+                    type="button"
+                    role="menuitemradio"
+                    aria-checked={isActive}
+                    className={`account-menu-item ${isActive ? 'is-active' : ''}`}
+                    disabled={busy && !isActive}
+                    onClick={() => {
+                      setOpenMenu(null);
+                      if (!isActive) onSwitchAccount(account.id);
+                    }}
+                  >
+                    <span className="avatar avatar-sm" style={{ backgroundColor: account.color }} aria-hidden="true">{initials(account.name)}</span>
+                    <span className="account-menu-item-text">
+                      <strong>{account.name}</strong>
+                      <small>{account.email || 'Local account'}</small>
+                    </span>
+                    {isActive && <Check size={14} />}
+                  </button>
+                );
+              })}
+
+              <p className="menu-label menu-theme-label">Theme</p>
+              <ThemePicker value={themePref} onChange={onThemeChange} disabled={busy} />
+
+              <div className="account-menu-divider" />
+              <button
+                type="button"
+                role="menuitem"
+                className="export-item"
+                onClick={() => {
+                  setOpenMenu(null);
+                  onOpenAccountSettings();
+                }}
+              >
+                <span className="export-item-icon"><Settings size={15} /></span>
+                <span>
+                  <strong>Account settings</strong>
+                  <small>Profile, AI provider, new account</small>
+                </span>
+              </button>
+            </div>
+          )}
+        </div>
+
         <button type="button" className="icon-btn topbar-toggle scene-toggle" onClick={onToggleScene} title="Scene and properties" aria-label="Toggle scene panel">
           <PanelLeft size={17} />
         </button>
@@ -98,19 +220,19 @@ export function TopBar({
           <Sparkles size={17} />
         </button>
 
-        <div className="export-wrap" ref={menuRef}>
+        <div className="export-wrap">
           <button
             type="button"
             className="export-btn"
-            onClick={() => setMenuOpen((open) => !open)}
+            onClick={() => setOpenMenu((menu) => (menu === 'export' ? null : 'export'))}
             aria-haspopup="menu"
-            aria-expanded={menuOpen}
+            aria-expanded={openMenu === 'export'}
           >
             {exporting ? <LoaderCircle size={15} className="spin" /> : <Download size={15} />}
             <span>{exporting ? 'Exporting…' : 'Export'}</span>
-            <ChevronDown size={14} className={menuOpen ? 'chevron-open' : ''} />
+            <ChevronDown size={14} className={openMenu === 'export' ? 'chevron-open' : ''} />
           </button>
-          {menuOpen && (
+          {openMenu === 'export' && (
             <div className="export-menu" role="menu" aria-label="Export options">
               <button
                 type="button"
@@ -118,7 +240,7 @@ export function TopBar({
                 className="export-item"
                 disabled={exporting}
                 onClick={() => {
-                  setMenuOpen(false);
+                  setOpenMenu(null);
                   onExportGLB();
                 }}
               >
@@ -134,7 +256,7 @@ export function TopBar({
                 className="export-item"
                 disabled={exporting}
                 onClick={() => {
-                  setMenuOpen(false);
+                  setOpenMenu(null);
                   onExportJSON();
                 }}
               >

@@ -4,6 +4,9 @@ import { createOpenAI } from '@ai-sdk/openai';
 import { runLocalEngine } from '../src/scene/localEngine';
 import { applyOperations, sanitizeScene } from '../src/scene/operations';
 import type {
+  AiProviderId,
+  AiProviderOption,
+  AiProviderPref,
   ChatRequest,
   ChatResponse,
   ChatTurn,
@@ -46,23 +49,53 @@ REPLY AND SUGGESTIONS
 - "reply" is 1-2 short, friendly sentences in plain text. No markdown, no lists, no code fences. Say what you built or changed.
 - "suggestions" is exactly 3 short follow-up prompts (max 6 words each) that fit the current result and that you could perform next.`;
 
-function resolveStatus(): ServerStatus {
+interface CloudProvider {
+  id: AiProviderId;
+  label: string;
+  model: string;
+}
+
+function configuredProviders(): CloudProvider[] {
+  const providers: CloudProvider[] = [];
   const baseURL = process.env.OPENAI_BASE_URL;
   if (process.env.OPENAI_API_KEY || baseURL) {
-    return {
-      mode: 'ai',
-      provider: baseURL ? 'OpenAI-compatible' : 'OpenAI',
+    providers.push({
+      id: 'openai',
+      label: baseURL ? 'OpenAI-compatible' : 'OpenAI',
       model: process.env.OPENAI_MODEL ?? 'gpt-4o-mini',
-    };
+    });
   }
   if (process.env.ANTHROPIC_API_KEY) {
-    return {
-      mode: 'ai',
-      provider: 'Anthropic',
+    providers.push({
+      id: 'anthropic',
+      label: 'Anthropic',
       model: process.env.ANTHROPIC_MODEL ?? 'claude-haiku-4-5',
-    };
+    });
   }
-  return { mode: 'local' };
+  return providers;
+}
+
+function toAiProviderPref(value: unknown): AiProviderPref {
+  return value === 'local' || value === 'openai' || value === 'anthropic' || value === 'auto' ? value : 'auto';
+}
+
+/** Picks the cloud provider from env keys and the account preference, or the local engine. */
+function resolveStatus(pref: AiProviderPref = 'auto'): ServerStatus {
+  const providers = configuredProviders();
+  const available: AiProviderOption[] = [
+    { id: 'local', label: 'Local demo engine' },
+    ...providers.map((provider) => ({ id: provider.id, label: provider.label, model: provider.model })),
+  ];
+  if (pref === 'local') return { mode: 'local', available };
+  const chosen = pref === 'auto' ? providers[0] : providers.find((provider) => provider.id === pref);
+  if (!chosen) return { mode: 'local', available };
+  return {
+    mode: 'ai',
+    provider: chosen.label,
+    providerId: chosen.id,
+    model: chosen.model,
+    available,
+  };
 }
 
 function cleanLine(value: unknown, maxLength: number): string {
@@ -116,7 +149,7 @@ function toOperations(rawOps: Array<{ type: string; object?: unknown; id?: strin
 
 async function generateAiReply(status: ServerStatus, request: ChatRequest): Promise<ChatResponse> {
   const model =
-    status.provider === 'Anthropic'
+    status.providerId === 'anthropic'
       ? createAnthropic({ apiKey: process.env.ANTHROPIC_API_KEY })(status.model ?? 'claude-haiku-4-5') // ubs:ignore -- reads env var, not a hardcoded secret
       : createOpenAI({
           apiKey: process.env.OPENAI_API_KEY ?? 'not-needed', // ubs:ignore -- env var; placeholder key for custom base URLs
@@ -173,9 +206,8 @@ async function generateAiReply(status: ServerStatus, request: ChatRequest): Prom
 }
 
 export async function handleChat(request: Request): Promise<Response> {
-  const status = resolveStatus();
   if (request.method === 'GET') {
-    return Response.json(status, { headers: { 'cache-control': 'no-store' } });
+    return Response.json(resolveStatus('auto'), { headers: { 'cache-control': 'no-store' } });
   }
   if (request.method !== 'POST') {
     return Response.json({ error: 'Method not allowed.' }, { status: 405 });
@@ -191,7 +223,8 @@ export async function handleChat(request: Request): Promise<Response> {
     return Response.json({ error: 'Invalid request body.' }, { status: 400 });
   }
 
-  const body = payload as { messages?: unknown; scene?: unknown; selectedId?: unknown };
+  const body = payload as { messages?: unknown; scene?: unknown; selectedId?: unknown; aiProvider?: unknown };
+  const status = resolveStatus(toAiProviderPref(body.aiProvider));
   const messages = sanitizeMessages(body.messages);
   const scene = sanitizeScene(body.scene);
   const selectedId = typeof body.selectedId === 'string' ? body.selectedId : null;
@@ -212,6 +245,7 @@ export async function handleChat(request: Request): Promise<Response> {
       JSON.stringify({
         event: 'forma_ai_fallback',
         provider: status.provider ?? 'unknown',
+        providerId: status.providerId ?? 'none',
         message: error instanceof Error ? error.message.slice(0, 240) : 'unknown error',
       }),
     );

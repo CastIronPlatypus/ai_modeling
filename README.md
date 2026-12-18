@@ -23,7 +23,9 @@ Type check: `bun run typecheck`.
 - **Local demo engine (default, no key needed).** Builds 9 starter models (rocket, cabin, robot, car, planet, snowman, chair, table, mug), adds primitives, recolors and re-materials parts, moves/rotates/scales, duplicates and deletes. It is deterministic and handles common phrasing, but it is not a general-purpose model.
 - **Cloud AI (optional).** Copy `.env.example` to `.env` and set `OPENAI_API_KEY` or `ANTHROPIC_API_KEY`. Optional: `OPENAI_MODEL`, `OPENAI_BASE_URL`, `ANTHROPIC_MODEL`. The server sends the conversation and current scene to the model with a structured output schema, applies the returned operations, and falls back to the local engine if the call fails. Keys stay on the server.
 
-`GET /api/chat` reports the active mode (`local` or `ai`).
+`GET /api/chat` reports the active mode (`local` or `ai`) and the available providers.
+
+Each account can pick an AI provider in **Account settings**: Auto (server default), Local demo engine, OpenAI or Anthropic. Cloud choices are enabled only when the server has the matching key. The choice is sent with each chat request; if the chosen provider is unavailable, the server uses the local engine.
 
 ## Studio controls
 
@@ -31,6 +33,9 @@ Type check: `bun run typecheck`.
 - **Inspector:** color swatches and custom color, material presets (Matte, Plastic, Metal, Glass, Glow), numeric position/rotation/scale, duplicate and delete.
 - **Scene panel:** outliner, add-shape tray (box, sphere, cylinder, cone, torus, capsule, wedge).
 - **History:** undo/redo buttons and `Cmd/Ctrl+Z` / `Shift+Cmd/Ctrl+Z`. `Delete`/`Backspace` removes the selected part. `Esc` clears selection and closes panels.
+- **Model gallery:** the **Models** button in the top bar opens a gallery of the 9 built-in starter models with a live 3D preview. **Use this model** loads it into the scene.
+- **Accounts:** the account button in the top bar switches between local accounts, opens account settings and shows the theme control. **Account settings** lets you create an account, edit its profile, choose its AI provider and set its theme. Each account keeps its own scene, chat history, theme and AI provider in this browser. Accounts have no password and do not sync between browsers.
+- **Theme:** System (follows the OS light/dark setting), Light or Dark. Set it per account in the account menu or account settings, or click the theme icon in the top bar to cycle.
 - **Export:** binary glTF (`.glb`) for Blender, web and AR, or scene JSON with parts, colors and transforms.
 - **Responsive:** on narrow screens the scene and copilot panels become drawers, toggled from the top bar.
 
@@ -52,5 +57,5 @@ vite.config.ts            dev server plus /api/chat middleware
 
 ## Notes
 
-- The scene is not persisted; reloading starts from the starter rocket.
+- Accounts, scenes and chat history are saved in browser `localStorage` under `forma.accounts.v1`. The first visit creates a local Guest account with the starter rocket. Reloading restores the active account.
 - Without a cloud key, freeform prompts outside the local engine's vocabulary get a short explanation and suggested prompts.

@@ -28,6 +28,7 @@ interface ViewportProps {
   selectedId: string | null;
   tool: Tool;
   renderMode: RenderMode;
+  theme: 'light' | 'dark';
   showGrid: boolean;
   frameSignal: number;
   onSelect: (id: string | null) => void;
@@ -36,7 +37,7 @@ interface ViewportProps {
   onDragEnd: () => void;
 }
 
-function createGeometry(shape: ShapeKind): THREE.BufferGeometry {
+export function createGeometry(shape: ShapeKind): THREE.BufferGeometry {
   switch (shape) {
     case 'sphere':
       return new THREE.SphereGeometry(0.5, 36, 24);
@@ -75,13 +76,20 @@ interface ObjectMeshProps {
   obj: SceneObject;
   selected: boolean;
   renderMode: RenderMode;
+  theme: 'light' | 'dark';
   onSelect: (id: string) => void;
 }
 
-function ObjectMesh({ obj, selected, renderMode, onSelect }: ObjectMeshProps) {
+function ObjectMesh({ obj, selected, renderMode, theme, onSelect }: ObjectMeshProps) {
   const isWire = renderMode === 'wire';
   const isClay = renderMode === 'clay';
-  const wireColor = selected ? '#FFFFFF' : '#8CA8FF';
+  const isLight = theme === 'light';
+  const wireColor = isLight
+    ? selected ? '#B45309' : '#3B5FA8'
+    : selected ? '#FFFFFF' : '#8CA8FF';
+  const edgeColor = isWire
+    ? isLight ? '#1F355F' : '#FFFFFF'
+    : isLight ? '#5F7A08' : '#D7FF4F';
   const glow = !isClay && obj.emissive > 0;
 
   useEffect(() => () => {
@@ -125,7 +133,7 @@ function ObjectMesh({ obj, selected, renderMode, onSelect }: ObjectMeshProps) {
           envMapIntensity={0.9}
         />
       )}
-      {selected && <Edges scale={1.012} threshold={22} color={isWire ? '#FFFFFF' : '#D7FF4F'} />}
+      {selected && <Edges scale={1.012} threshold={22} color={edgeColor} />}
     </mesh>
   );
 }
@@ -243,6 +251,7 @@ interface SceneContentProps {
   selectedId: string | null;
   tool: Tool;
   renderMode: RenderMode;
+  theme: 'light' | 'dark';
   showGrid: boolean;
   frameSignal: number;
   rootRef: RefObject<THREE.Group | null>;
@@ -257,6 +266,7 @@ function SceneContent({
   selectedId,
   tool,
   renderMode,
+  theme,
   showGrid,
   frameSignal,
   rootRef,
@@ -268,18 +278,27 @@ function SceneContent({
   const objectsKey = objects.map((o) => o.id).join('|');
   const isWire = renderMode === 'wire';
   const isClay = renderMode === 'clay';
-  const gridCell = isWire ? '#24345f' : isClay ? '#6d675c' : '#3a3a34';
-  const gridSection = isWire ? '#3d5a9c' : isClay ? '#938b7b' : '#5a594e';
+  const isLight = theme === 'light';
+  const gridCell = isWire
+    ? isLight ? '#A9BCE0' : '#24345f'
+    : isClay
+      ? isLight ? '#C9C2B4' : '#6d675c'
+      : isLight ? '#C9C6BA' : '#3a3a34';
+  const gridSection = isWire
+    ? isLight ? '#6F8CC4' : '#3d5a9c'
+    : isClay
+      ? isLight ? '#A79E8C' : '#938b7b'
+      : isLight ? '#A6A395' : '#5a594e';
 
   return (
     <>
       <CameraRig rootRef={rootRef} frameSignal={frameSignal} />
 
-      <ambientLight intensity={0.5} />
-      <hemisphereLight args={['#fff4e4', '#202014', 0.45]} />
+      <ambientLight intensity={isLight ? 0.62 : 0.5} />
+      <hemisphereLight args={isLight ? ['#ffffff', '#d8d4c8', 0.55] : ['#fff4e4', '#202014', 0.45]} />
       <directionalLight
         position={[7, 11, 8]}
-        intensity={2.1}
+        intensity={isLight ? 1.95 : 2.1}
         color="#fff1dd"
         castShadow
         shadow-mapSize-width={1024}
@@ -319,13 +338,13 @@ function SceneContent({
 
       <mesh rotation-x={-Math.PI / 2} position-y={-0.012} receiveShadow>
         <planeGeometry args={[80, 80]} />
-        <shadowMaterial transparent opacity={isWire ? 0.18 : 0.22} color="#000000" />
+        <shadowMaterial transparent opacity={isWire ? (isLight ? 0.12 : 0.18) : isLight ? 0.14 : 0.22} color="#000000" />
       </mesh>
 
       {!isWire && (
         <ContactShadows
           position={[0, 0.004, 0]}
-          opacity={isClay ? 0.42 : 0.55}
+          opacity={isLight ? (isClay ? 0.28 : 0.34) : isClay ? 0.42 : 0.55}
           scale={18}
           blur={2.4}
           far={5}
@@ -341,6 +360,7 @@ function SceneContent({
             obj={obj}
             selected={obj.id === selectedId}
             renderMode={renderMode}
+            theme={theme}
             onSelect={(id) => onSelect(id)}
           />
         ))}
@@ -363,7 +383,7 @@ function SceneContent({
 }
 
 export const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(
-  { objects, selectedId, tool, renderMode, showGrid, frameSignal, onSelect, onLiveTransform, onDragStart, onDragEnd },
+  { objects, selectedId, tool, renderMode, theme, showGrid, frameSignal, onSelect, onLiveTransform, onDragStart, onDragEnd },
   ref,
 ) {
   const rootRef = useRef<THREE.Group>(null);
@@ -422,6 +442,7 @@ export const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewp
         selectedId={selectedId}
         tool={tool}
         renderMode={renderMode}
+        theme={theme}
         showGrid={showGrid}
         frameSignal={frameSignal}
         rootRef={rootRef}

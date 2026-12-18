@@ -14,16 +14,38 @@ import {
   Scaling,
   Sun,
 } from 'lucide-react';
+import { AccountModal } from './components/AccountModal';
 import { Copilot, type UiMessage } from './components/Copilot';
+import { Gallery } from './components/Gallery';
 import { Sidebar } from './components/Sidebar';
 import { TopBar } from './components/TopBar';
 import { Viewport, type ViewportHandle } from './components/Viewport';
+import type { Account, AccountStore } from './lib/accounts';
+import {
+  addAccount,
+  greetingMessage,
+  loadStore,
+  saveStore,
+  updateAccount,
+  withActiveAccount,
+} from './lib/accounts';
 import { downloadBlob, slugify } from './lib/download';
-import { buildStarterScene } from './scene/presets';
-import type { ChatResponse, ChatTurn, ObjectDraft, RenderMode, SceneObject, ServerStatus, ShapeKind, Tool, Vec3 } from './scene/types';
+import type { ResolvedTheme, ThemePref } from './lib/theme';
+import { applyTheme, resolveTheme, watchSystemTheme } from './lib/theme';
+import type { PresetTemplate } from './scene/presets';
+import type {
+  AiProviderPref,
+  ChatResponse,
+  ChatTurn,
+  ObjectDraft,
+  RenderMode,
+  SceneObject,
+  ServerStatus,
+  ShapeKind,
+  Tool,
+  Vec3,
+} from './scene/types';
 import { newId, round } from './scene/utils';
-
-const GREETING = "Hi, I'm Forma. I built a starter rocket for you. Tell me what to change, or describe something new to model.";
 
 const SHAPE_LABEL: Record<ShapeKind, string> = {
   box: 'Box',
@@ -92,14 +114,21 @@ function projectNameFromPrompt(prompt: string): string {
 }
 
 export default function App() {
-  const [scene, setScene] = useState<SceneObject[]>(() => buildStarterScene());
+  const [store, setStore] = useState<AccountStore>(() => loadStore());
+  const activeAccount = store.accounts.find((account) => account.id === store.activeId) ?? (store.accounts[0] as Account);
+  const [scene, setScene] = useState<SceneObject[]>(() => activeAccount.scene);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [tool, setTool] = useState<Tool>('select');
   const [renderMode, setRenderMode] = useState<RenderMode>('studio');
   const [showGrid, setShowGrid] = useState(true);
   const [frameSignal, setFrameSignal] = useState(0);
-  const [projectName, setProjectName] = useState('Orbit One');
-  const [messages, setMessages] = useState<UiMessage[]>([{ id: 'greeting', role: 'assistant', content: GREETING }]);
+  const [projectName, setProjectName] = useState(activeAccount.projectName);
+  const [messages, setMessages] = useState<UiMessage[]>(() => activeAccount.messages as UiMessage[]);
+  const [themePref, setThemePref] = useState<ThemePref>(activeAccount.theme);
+  const [aiProvider, setAiProvider] = useState<AiProviderPref>(activeAccount.aiProvider);
+  const [resolvedTheme, setResolvedTheme] = useState<ResolvedTheme>(() => resolveTheme(activeAccount.theme));
+  const [galleryOpen, setGalleryOpen] = useState(false);
+  const [accountModalOpen, setAccountModalOpen] = useState(false);
   const [thinking, setThinking] = useState(false);
   const [serverStatus, setServerStatus] = useState<ServerStatus | null>(null);
   const [sceneOpen, setSceneOpen] = useState(false);
@@ -115,6 +144,14 @@ export default function App() {
   selectedRef.current = selectedId;
   const messagesRef = useRef(messages);
   messagesRef.current = messages;
+  const storeRef = useRef(store);
+  storeRef.current = store;
+  const projectNameRef = useRef(projectName);
+  projectNameRef.current = projectName;
+  const themePrefRef = useRef(themePref);
+  themePrefRef.current = themePref;
+  const aiProviderRef = useRef(aiProvider);
+  aiProviderRef.current = aiProvider;
   const thinkingRef = useRef(false);
   const pastRef = useRef<SceneObject[][]>([]);
   const futureRef = useRef<SceneObject[][]>([]);
@@ -125,6 +162,10 @@ export default function App() {
   const shellRef = useRef<HTMLElement>(null);
 
   const selectedObject = useMemo(() => scene.find((o) => o.id === selectedId) ?? null, [scene, selectedId]);
+  const copilotStatus = useMemo<ServerStatus | null>(() => {
+    if (aiProvider === 'local') return { mode: 'local', available: serverStatus?.available };
+    return serverStatus;
+  }, [aiProvider, serverStatus]);
   const canUndo = historyCounts.past > 0;
   const canRedo = historyCounts.future > 0;
   const shapeCount = useMemo(() => new Set(scene.map((o) => o.shape)).size, [scene]);
@@ -132,6 +173,35 @@ export default function App() {
   const syncHistory = useCallback(() => {
     setHistoryCounts({ past: pastRef.current.length, future: futureRef.current.length });
   }, []);
+
+  const activeAccountId = store.activeId;
+
+  // Keep the active account in sync with the live studio state.
+  useEffect(() => {
+    setStore((prev) => {
+      const next = updateAccount(prev, activeAccountId, {
+        scene,
+        projectName,
+        messages: messages as UiMessage[],
+        theme: themePref,
+        aiProvider,
+      });
+      if (next !== prev) saveStore(next);
+      return next;
+    });
+  }, [activeAccountId, scene, projectName, messages, themePref, aiProvider]);
+
+  // Apply the resolved theme and follow system changes when set to System.
+  useEffect(() => {
+    const apply = () => {
+      const resolved = resolveTheme(themePref);
+      setResolvedTheme(resolved);
+      applyTheme(resolved);
+    };
+    apply();
+    if (themePref !== 'system') return;
+    return watchSystemTheme(apply);
+  }, [themePref]);
 
   const showToast = useCallback((message: string) => {
     setToast(message);
@@ -150,7 +220,13 @@ export default function App() {
       .then((data: Partial<ServerStatus> | null) => {
         if (cancelled) return;
         if (data && (data.mode === 'ai' || data.mode === 'local')) {
-          setServerStatus({ mode: data.mode, provider: data.provider, model: data.model });
+          setServerStatus({
+            mode: data.mode,
+            provider: data.provider,
+            providerId: data.providerId,
+            model: data.model,
+            available: Array.isArray(data.available) ? data.available : undefined,
+          });
         } else {
           setServerStatus({ mode: 'local' });
         }
@@ -294,8 +370,107 @@ export default function App() {
 
   const resetChat = useCallback(() => {
     if (thinkingRef.current) return;
-    setMessages([{ id: 'greeting', role: 'assistant', content: GREETING }]);
+    setMessages([{ id: 'greeting', role: 'assistant', content: greetingMessage().content }]);
   }, []);
+
+  const snapshotAccount = useCallback(() => ({
+    scene: sceneRef.current,
+    projectName: projectNameRef.current,
+    messages: messagesRef.current,
+    theme: themePrefRef.current,
+    aiProvider: aiProviderRef.current,
+  }), []);
+
+  const activateAccount = useCallback((nextStore: AccountStore, target: Account, toastText?: string) => {
+    storeRef.current = nextStore;
+    setStore(nextStore);
+    saveStore(nextStore);
+    sceneRef.current = target.scene;
+    setScene(target.scene);
+    projectNameRef.current = target.projectName;
+    setProjectName(target.projectName);
+    messagesRef.current = target.messages as UiMessage[];
+    setMessages(target.messages as UiMessage[]);
+    themePrefRef.current = target.theme;
+    setThemePref(target.theme);
+    aiProviderRef.current = target.aiProvider;
+    setAiProvider(target.aiProvider);
+    pastRef.current = [];
+    futureRef.current = [];
+    dragStartRef.current = null;
+    syncHistory();
+    setSelectedId(null);
+    setTool('select');
+    setFrameSignal((count) => count + 1);
+    if (toastText) showToast(toastText);
+  }, [showToast, syncHistory]);
+
+  const handleSwitchAccount = useCallback((id: string) => {
+    if (thinkingRef.current) return;
+    const currentStore = storeRef.current;
+    if (id === currentStore.activeId) return;
+    const target = currentStore.accounts.find((account) => account.id === id);
+    if (!target) return;
+    const saved = updateAccount(currentStore, currentStore.activeId, snapshotAccount());
+    activateAccount(withActiveAccount(saved, id), target, `Switched to ${target.name}.`);
+  }, [activateAccount, snapshotAccount]);
+
+  const handleCreateAccount = useCallback((name: string, email: string) => {
+    if (thinkingRef.current) return;
+    const cleanName = name.trim().slice(0, 40);
+    if (!cleanName) return;
+    const currentStore = storeRef.current;
+    const saved = updateAccount(currentStore, currentStore.activeId, snapshotAccount());
+    const created = addAccount(saved, cleanName, email.trim().slice(0, 80));
+    if (!created) {
+      showToast('This browser is at the account limit.');
+      return;
+    }
+    activateAccount(created.store, created.account, `Created account ${created.account.name}.`);
+  }, [activateAccount, showToast, snapshotAccount]);
+
+  const handleUpdateAccount = useCallback((patch: { name?: string; email?: string; theme?: ThemePref; aiProvider?: AiProviderPref }) => {
+    if (thinkingRef.current) return;
+    const profile: { name?: string; email?: string } = {};
+    if (patch.name !== undefined && patch.name.trim()) profile.name = patch.name.trim().slice(0, 40);
+    if (patch.email !== undefined) profile.email = patch.email.trim().slice(0, 80);
+    if (profile.name !== undefined || profile.email !== undefined) {
+      const saved = updateAccount(storeRef.current, storeRef.current.activeId, snapshotAccount());
+      const nextStore = updateAccount(saved, saved.activeId, profile);
+      storeRef.current = nextStore;
+      setStore(nextStore);
+      saveStore(nextStore);
+      showToast('Profile saved.');
+    }
+    if (patch.theme) {
+      themePrefRef.current = patch.theme;
+      setThemePref(patch.theme);
+    }
+    if (patch.aiProvider) {
+      aiProviderRef.current = patch.aiProvider;
+      setAiProvider(patch.aiProvider);
+    }
+  }, [showToast, snapshotAccount]);
+
+  const handlePickPreset = useCallback((preset: PresetTemplate) => {
+    if (thinkingRef.current) return;
+    const parts = preset.build();
+    applyChatScene(parts);
+    setSelectedId(null);
+    setTool('select');
+    setProjectName(preset.label);
+    setGalleryOpen(false);
+    setFrameSignal((count) => count + 1);
+    setMessages((prev) => [
+      ...prev,
+      {
+        id: newId('msg'),
+        role: 'assistant',
+        content: `Loaded the ${preset.label.toLowerCase()} from the gallery — ${parts.length} parts. Tell me what to change.`,
+      },
+    ]);
+    showToast(`Loaded ${preset.label}.`);
+  }, [applyChatScene, showToast]);
 
   const sendMessage = useCallback(async (text: string) => {
     const clean = text.trim();
@@ -313,7 +488,7 @@ export default function App() {
       const res = await fetch('/api/chat', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ messages: history, scene: sceneRef.current, selectedId: selectedRef.current }),
+        body: JSON.stringify({ messages: history, scene: sceneRef.current, selectedId: selectedRef.current, aiProvider: aiProviderRef.current }),
       });
       if (!res.ok) {
         let detail = 'The studio server refused the request.';
@@ -333,7 +508,9 @@ export default function App() {
         { id: newId('msg'), role: 'assistant', content: data.reply, changes: data.changes, mode: data.mode, suggestions: data.suggestions },
       ]);
       setServerStatus((prev) => {
-        if (data.mode === 'local' && prev?.mode === 'ai') return { mode: 'local' };
+        if (data.mode === 'local' && prev?.mode === 'ai') {
+          return { ...prev, mode: 'local', provider: undefined, providerId: undefined, model: undefined };
+        }
         return prev ?? { mode: data.mode };
       });
       if (data.changes.some((change) => /^(Built|Rebuilt|Added)/.test(change))) setFrameSignal((n) => n + 1);
@@ -392,6 +569,13 @@ export default function App() {
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
+      if (galleryOpen || accountModalOpen) {
+        if (event.key === 'Escape') {
+          setGalleryOpen(false);
+          setAccountModalOpen(false);
+        }
+        return;
+      }
       const target = event.target as HTMLElement | null;
       const typing = Boolean(target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable));
       const mod = event.metaKey || event.ctrlKey;
@@ -425,7 +609,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [handleDeleteObject, redo, undo]);
+  }, [accountModalOpen, galleryOpen, handleDeleteObject, redo, undo]);
 
   const setQuickTool = (next: Tool) => {
     if (thinkingRef.current) return;
@@ -447,6 +631,13 @@ export default function App() {
         busy={thinking}
         onToggleScene={() => { setSceneOpen((open) => !open); setChatOpen(false); }}
         onToggleChat={() => { setChatOpen((open) => !open); setSceneOpen(false); }}
+        accounts={store.accounts}
+        activeAccount={activeAccount}
+        onSwitchAccount={handleSwitchAccount}
+        onOpenGallery={() => { if (!thinkingRef.current) setGalleryOpen(true); }}
+        onOpenAccountSettings={() => { if (!thinkingRef.current) setAccountModalOpen(true); }}
+        themePref={themePref}
+        onThemeChange={(pref) => handleUpdateAccount({ theme: pref })}
       />
 
       <div className="workspace">
@@ -470,6 +661,7 @@ export default function App() {
             selectedId={selectedId}
             tool={tool}
             renderMode={renderMode}
+            theme={resolvedTheme}
             showGrid={showGrid}
             frameSignal={frameSignal}
             onSelect={handleSelect}
@@ -538,7 +730,7 @@ export default function App() {
         <Copilot
           messages={messages}
           thinking={thinking}
-          status={serverStatus}
+          status={copilotStatus}
           open={chatOpen}
           onSend={(text) => { void sendMessage(text); }}
           onResetChat={resetChat}
@@ -554,6 +746,20 @@ export default function App() {
           />
         )}
       </div>
+
+      <Gallery open={galleryOpen} theme={resolvedTheme} onClose={() => setGalleryOpen(false)} onPick={handlePickPreset} />
+
+      <AccountModal
+        open={accountModalOpen}
+        accounts={store.accounts}
+        activeId={store.activeId}
+        serverStatus={serverStatus}
+        disabled={thinking}
+        onClose={() => setAccountModalOpen(false)}
+        onSwitch={handleSwitchAccount}
+        onCreate={handleCreateAccount}
+        onUpdate={handleUpdateAccount}
+      />
 
       {toast && <div className="toast" role="status">{toast}</div>}
     </div>
